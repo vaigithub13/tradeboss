@@ -27,7 +27,7 @@ IST = ZoneInfo("Asia/Kolkata")
 SYMBOLS = ("NIFTY50", "SENSEX", "BANKNIFTY")
 SETUPS = ("SWP", "FVG", "AMD")
 COMPARE = ("UNI", "OTE", "FVG★", "FVG·", "CRT75", "CRTD", "CRT")
-FIELDS = ["id", "symbol", "setup", "side", "time", "entry", "sl", "tp", "risk", "tpNote", "why", "status", "exitTime", "exit", "r", "star"]
+FIELDS = ["id", "symbol", "setup", "side", "time", "entry", "sl", "tp", "risk", "tpNote", "why", "status", "exitTime", "exit", "r", "star", "delta"]
 _BUNDLE: Path | None = None
 
 
@@ -177,6 +177,8 @@ def stats_book(rows: list[dict[str, Any]]) -> dict[str, Any]:
     fvg = [row for row in rows if row.get("setup") == "FVG"]
     book["FVG★"] = _stats_of([row for row in fvg if _star(row)])
     book["FVG·"] = _stats_of([row for row in fvg if not _star(row)])
+    book["Δ✓"] = _stats_of([row for row in rows if row.get("delta") == "yes"])
+    book["Δ✗"] = _stats_of([row for row in rows if row.get("delta") == "no"])
     return book
 
 
@@ -282,10 +284,31 @@ def review_symbol(candles_dir: Path, symbol: str, day: date) -> list[dict[str, A
     return [row for row in book.get("signals", []) if ist_day(int(row["time"])) == key]
 
 
+def tag_delta(data_dir: Path, rows: list[dict[str, Any]], day: date) -> None:
+    """Mark each signal 'yes'/'no' when the futures footprint agrees with its side ('' = no data)."""
+    from app.learn_footprint import UNDERLYING, FootprintService, delta_check
+
+    service = FootprintService(data_dir / "feed-recordings", data_dir / "instruments", data_dir / "learn" / "footprint")
+    cache: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        symbol = str(row.get("symbol"))
+        if symbol not in UNDERLYING:
+            row["delta"] = ""
+            continue
+        if symbol not in cache:
+            try:
+                cache[symbol] = service.footprint(symbol, day, 5, 2.0, today=day)["bars"]
+            except Exception:  # noqa: BLE001 - the tag is optional; the review must still run
+                log.exception("footprint for %s %s failed", symbol, day)
+                cache[symbol] = []
+        row["delta"] = delta_check(cache[symbol], int(row["time"]), str(row.get("side")))
+
+
 def review_day(data_dir: Path, candles_dir: Path, day: date) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     for symbol in SYMBOLS:
         rows.extend(review_symbol(candles_dir, symbol, day))
+    tag_delta(data_dir, rows, day)
     return apply_rows(data_dir, rows, day)
 
 

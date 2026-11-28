@@ -28,6 +28,8 @@ import { backReplay, lastSessionOpen, learnReplayQuery, stepReplay } from "./rep
 import { LearnOverlay, type ChartMark } from "./overlay";
 import { loadSignalSummary, runSignalReview, type SignalsSummary } from "./signalLog";
 import { SignalsPanel } from "./SignalsPanel";
+import { FootprintPanel } from "./FootprintPanel";
+import { closedBars as closedFp, deltaTags, fetchFootprint, hasFootprint, type DeltaTag } from "./footprint";
 import { emptyBook } from "./signals";
 import { closedBars, shownBars, type LearnBar } from "./structure";
 import type { StudyLayers, StudyNote } from "./study";
@@ -117,6 +119,8 @@ export function LearnTab({
   const [candles, setCandles] = useState<LearnBar[]>(bars ?? []);
   const [read, setRead] = useState<LearnRead | null>(null);
   const [tab, setTab] = useState<"layers" | "events" | "explain" | "notes" | "ict" | "signals" | "practice">("layers");
+  const [showFp, setShowFp] = useState(false);
+  const [fpTags, setFpTags] = useState<Record<string, DeltaTag>>({});
   const [ictFocus, setIctFocus] = useState("");
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -449,6 +453,29 @@ export function LearnTab({
     })));
   }, [chartBars, cursor, replay]);
 
+  const liveDay = !replay && dayKey === istClock(Math.floor(Date.now() / 1000)).day;
+  const daySignals = useMemo(
+    () => (read?.signals.signals ?? []).filter((signal) => istClock(signal.time).day === dayKey),
+    [read, dayKey],
+  );
+  useEffect(() => {
+    if (!hasFootprint(symbol) || (!showFp && tab !== "signals")) {
+      setFpTags({});
+      return;
+    }
+    let stop = false;
+    const load = () =>
+      fetchFootprint(symbol, dayKey, 5, 2)
+        .then((body) => !stop && setFpTags(deltaTags(closedFp(body.bars, 5, replay ? cursor : null), daySignals)))
+        .catch(() => !stop && setFpTags({}));
+    void load();
+    const timer = liveDay ? window.setInterval(load, 30_000) : undefined;
+    return () => {
+      stop = true;
+      if (timer) window.clearInterval(timer);
+    };
+  }, [symbol, dayKey, showFp, tab, replay, cursor, daySignals, liveDay]);
+
   return (
     <div className={`learn${theme === "dark" ? " learn-dark" : ""}`} data-testid="learn-pane">
       <header>
@@ -480,6 +507,8 @@ export function LearnTab({
           setCursor(lastSessionOpen(Math.floor(Date.now() / 1000)));
           setSeek((n) => n + 1);
         }}>Replay</button>
+        <button type="button" className="ghost" aria-pressed={showFp} data-testid="learn-footprint-toggle" onClick={() => setShowFp((on) => !on)}
+          title="Estimated bid × ask volume per price from the near-month future">Footprint</button>
         <div className="head-right">
           <span className="status">
             <i className={`dot ${feed === "live" ? "live" : feed === "replay" ? "replay" : ""}`} />
@@ -576,6 +605,7 @@ export function LearnTab({
         </div>
       )}
       <div className="body">
+        <div className="mainstack">
         <div className="chartwrap">
           <div ref={host} className="chart" data-testid="learn-chart" />
           <div className="legend" data-testid="learn-legend">
@@ -587,6 +617,18 @@ export function LearnTab({
             </div>
           )}
           {tip && <div className="tip" data-testid="learn-tip">{tip}</div>}
+        </div>
+        {showFp && (
+          <FootprintPanel
+            symbol={symbol}
+            timeframe={timeframe}
+            day={dayKey}
+            live={liveDay}
+            cursor={replay ? cursor : null}
+            signals={daySignals}
+            tags={fpTags}
+          />
+        )}
         </div>
         <aside>
           <div className="tabs" role="tablist">
@@ -714,6 +756,7 @@ export function LearnTab({
                 symbol={symbol}
                 book={read?.signals ?? emptyBook()}
                 summary={summary}
+                deltaTags={fpTags}
                 reviewNote={reviewNote}
                 clock={replay && cursor != null ? cursor : clock}
                 paused={replay}

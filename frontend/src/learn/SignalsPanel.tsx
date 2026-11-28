@@ -3,6 +3,7 @@ import { useState } from "react";
 import { mmss } from "./countdown";
 import { setupLabel, type BreakdownRow, type PlanCard, type SignalBook, type WatchSignal } from "./signals";
 import { emptySymbolBook, type SavedStats, type SignalsSummary, type SymbolBook } from "./signalLog";
+import { deltaLabel, hasFootprint, type DeltaTag } from "./footprint";
 import { learnAxisTime } from "./time";
 
 const SETUPS = ["SWP", "FVG", "AMD"] as const;
@@ -61,6 +62,7 @@ export function SignalsPanel({
   onReview,
   clock,
   paused = false,
+  deltaTags = {},
 }: {
   symbol: string;
   book: SignalBook;
@@ -70,6 +72,8 @@ export function SignalsPanel({
   /** Seconds since epoch for the plan countdowns. Replay passes the cursor. */
   clock?: number;
   paused?: boolean;
+  /** Δ tag per signal id from today's futures footprint */
+  deltaTags?: Readonly<Record<string, DeltaTag>>;
 }) {
   const live = summary?.live.bySymbol[symbol] ?? emptySymbolBook();
   const history = summary?.history?.bySymbol[symbol] ?? null;
@@ -140,6 +144,7 @@ export function SignalsPanel({
           })}
         </tbody>
       </table>
+      {hasFootprint(symbol) && <DeltaTable live={live} />}
       <CrtTable book={book} summary={summary} />
       <WhatWorks rows={history?.breakdown ?? []} windowRows={book.breakdown} />
       <h3>By symbol</h3>
@@ -165,7 +170,7 @@ export function SignalsPanel({
         </tbody>
       </table>
       <h3>Signals on this chart</h3>
-      <SignalList signals={book.signals} />
+      <SignalList signals={book.signals} tags={deltaTags} footprint={hasFootprint(symbol)} />
       <p>
         <button type="button" className="ghost" onClick={onReview}>Run the review now</button>
       </p>
@@ -263,7 +268,39 @@ function WhatWorks({ rows, windowRows }: { rows: BreakdownRow[]; windowRows: Bre
   );
 }
 
-function SignalList({ signals }: { signals: WatchSignal[] }) {
+function DeltaTable({ live }: { live: SymbolBook }) {
+  const rows = [
+    ["Δ✓ order flow agrees", live["Δ✓"]],
+    ["Δ✗ order flow disagrees", live["Δ✗"]],
+  ] as const;
+  return (
+    <>
+      <h3>Order flow (footprint Δ)</h3>
+      <p className="muted">
+        Each Nifty / Bank Nifty signal is tagged at the review: Δ✓ when the signal candle&apos;s futures delta points the trade&apos;s way with at least 10% of its volume. After a few weeks this shows whether order flow really removes bad entries. Saved signals only, from the day the footprint was added.
+      </p>
+      <table className="mini">
+        <thead>
+          <tr><th>Tag</th><th>n</th><th>TP</th><th>SL</th><th>Win</th><th>Avg R</th></tr>
+        </thead>
+        <tbody>
+          {rows.map(([name, stats]) => (
+            <tr key={name}>
+              <td>{name}</td>
+              <td>{stats?.signals ?? 0}</td>
+              <td>{stats?.tp ?? 0}</td>
+              <td>{stats?.sl ?? 0}</td>
+              <td>{pct(stats?.winRate ?? null)}</td>
+              <td>{num(stats?.avgR ?? null)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function SignalList({ signals, tags, footprint }: { signals: WatchSignal[]; tags: Readonly<Record<string, DeltaTag>>; footprint: boolean }) {
   if (signals.length === 0) return <p>No scored signal in the loaded 5-minute window.</p>;
   return (
     <ul className="sig-list">
@@ -274,6 +311,12 @@ function SignalList({ signals }: { signals: WatchSignal[] }) {
           {signal.why}
           <br />
           <span className="muted">entry {signal.entry} · SL {signal.sl} · TP {signal.tp} ({signal.tpNote}){signal.r != null ? ` · ${signal.r}R` : ""}</span>
+          {footprint && tags[signal.id] && (
+            <>
+              <br />
+              <span className={`delta-tag ${tags[signal.id]}`}>{deltaLabel(tags[signal.id]!)}</span>
+            </>
+          )}
         </li>
       ))}
     </ul>
