@@ -2634,3 +2634,9 @@ The header has a Light / Dark switch next to the market status. Light is the def
 Panels follow the theme through `frontend/src/theme.css`. In light, Tailwind's white and black swap, each colour scale is mirrored (300 ↔ 700 and so on) so light text becomes dark text, the fixed dark backgrounds map to light ones, muted text uses fixed slate colours for contrast, and popup backdrops stay a dim veil. The Real assist bar, its settings, and the Move SL and trade popups were checked in both themes in the built preview; buy stays green and sell red.
 
 Every chart sets `attributionLogo: false`. The credit "Charts: TradingView Lightweight Charts™ (Apache 2.0)" with a link to tradingview.com is in one footer line under the app.
+
+## 28 Nov 2026 — Learn signals drawn as a long / short position tool
+
+Learn tab only, drawing only. No signal rule, scoring, paper slot, assist rule or backend logic changed.
+
+Watch-only signals now look like TradingView's Long / Short position tool (`frontend/src/learn/positionTool.ts`, drawn in `overlay.ts`). While a signal is open it shows a green box from entry to target and a red box from entry to stop, a "Target: price (%) pts" label outside the green box, a "Stop: price (%) pts" label outside the red box, round and square handles (look only, not draggable), and a two-line middle box: "Open P&L: ±pts (±R)" (green in profit, red in loss) and "Long/Short <setup> · Risk/reward ratio". A finished signal folds to an entry dot, a dotted path to the exit and a ✓ (TP), ✗ (SL) or ⏱ (expired) icon; clicking it selects it and opens the full box again. Exit times between bars snap to the bar at or before them, and the open box extends six bars past the last candle. `positionTool.test.ts` covers the labels, P&L sign, folding and label placement.

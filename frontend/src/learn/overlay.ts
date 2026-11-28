@@ -1,20 +1,22 @@
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 
-import { planEdges, placePatternPill, signalPill, studyTip, zoneStudy, type Rect } from "./chartLook";
+import { planEdges, placePatternPill, studyTip, zoneStudy, type Rect } from "./chartLook";
 import { clearOf, edgeText, stackEdge } from "./edgeLabels";
 import { sourceTags, strengthDots } from "./zones";
+import { exitIcon, labelYs, positionText, showFullBox, TV_GREEN, TV_GREY, TV_RED } from "./positionTool";
 import type { WatchSignal } from "./signals";
 import { nearPrice } from "./sanity";
 import type { Study, StudyBox, StudyLabel, StudyLayers, StudyNote } from "./study";
 import { recentLabels } from "./study";
 import type { AxisTag } from "./tags";
-import { istClock, istEpoch, learnAxisTime } from "./time";
+import { istClock, istEpoch } from "./time";
 import type {
   IChartApi,
   IPrimitivePaneRenderer,
   IPrimitivePaneView,
   ISeriesApi,
   ISeriesPrimitive,
+  Logical,
   SeriesAttachedParameter,
   Time,
   UTCTimestamp,
@@ -442,47 +444,123 @@ export class LearnOverlay implements ISeriesPrimitive<Time> {
       }
     }
     if (layers.signals) {
+      // TradingView-style long / short position tool (see positionTool.ts)
+      const data = series.data() as readonly { time: Time }[];
+      const times = data.map((bar) => bar.time as number);
+      const xAt = (time: number): number | null => {
+        const n = times.length;
+        if (!n) return null;
+        if (time <= times[0]!) return xOf(times[0]!);
+        const lastT = times[n - 1]!;
+        if (time >= lastT) {
+          const step = n > 1 ? lastT - times[n - 2]! : 300;
+          return chart.timeScale().logicalToCoordinate((n - 1 + (time - lastT) / step) as Logical);
+        }
+        let lo = 0;
+        let hi = n - 1;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (times[mid]! <= time) lo = mid;
+          else hi = mid;
+        }
+        return xOf(times[lo]!);
+      };
       for (const signal of this.signals) {
-        const x1 = xOf(signal.time);
+        const x1 = xAt(signal.time);
         const yEntry = yOf(signal.entry);
-        if (x1 == null || yEntry == null) continue;
+        const yTp = yOf(signal.tp);
+        const ySl = yOf(signal.sl);
+        if (x1 == null || yEntry == null || yTp == null || ySl == null) continue;
         const reason = `${signal.setup} ${signal.side.toUpperCase()} ${signal.status}. ${signal.why}`;
         const detail = `${reason}. SL ${signal.sl}, TP ${signal.tp} (${signal.tpNote}).`;
         const tip = studyTip(signal.side, signal.entry, signal.sl, signal.tp);
-        const today = istClock(signal.time).day === study.day;
-        if (!today) {
-          ctx.fillStyle = signal.side === "buy" ? "#16a34a" : "#dc2626";
+        const mark = { id: signal.id, kind: "signal", detail, time: signal.time, tip,
+          low: Math.min(signal.sl, signal.tp), high: Math.max(signal.sl, signal.tp) } as const;
+        const buy = signal.side === "buy";
+        const text = positionText(signal, study.last);
+        if (showFullBox(signal, this.selected)) {
+          const endX = signal.exitTime != null ? xAt(signal.exitTime) : xAt(times[times.length - 1]! + 6 * 300);
+          const right = Math.min(Math.max(endX ?? x1 + 120, x1 + 60), width - 4);
+          const w = right - x1;
+          ctx.fillStyle = "rgba(8,153,129,0.20)";
+          ctx.fillRect(x1, Math.min(yEntry, yTp), w, Math.abs(yTp - yEntry));
+          ctx.fillStyle = "rgba(242,54,69,0.20)";
+          ctx.fillRect(x1, Math.min(yEntry, ySl), w, Math.abs(ySl - yEntry));
+          if (this.selected === signal.id) {
+            ctx.strokeStyle = "#111827";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x1, Math.min(yTp, ySl), w, Math.abs(yTp - ySl));
+            ctx.lineWidth = 1;
+          }
+          ctx.strokeStyle = TV_GREY;
           ctx.beginPath();
-          ctx.arc(x1, yEntry, 3, 0, Math.PI * 2);
+          ctx.moveTo(x1, Math.round(yEntry) + 0.5);
+          ctx.lineTo(x1 + w, Math.round(yEntry) + 0.5);
+          ctx.stroke();
+          const ys = labelYs(signal.side, yEntry, yTp, ySl);
+          tvLabel(ctx, x1 + w / 2, ys.target, text.target, TV_GREEN, width);
+          tvLabel(ctx, x1 + w / 2, ys.stop, text.stop, TV_RED, width);
+          // two-line P&L box in the middle of the target side
+          ctx.font = "500 11px sans-serif";
+          const bw = Math.max(ctx.measureText(text.line1).width, ctx.measureText(text.line2).width) + 16;
+          const bh = 34;
+          const bx = Math.min(Math.max(x1 + w / 2 - bw / 2, 2), width - bw - 2);
+          const by = ys.mid - bh / 2;
+          ctx.fillStyle = text.tone;
+          roundRect(ctx, bx, by, bw, bh, 4);
           ctx.fill();
-          hits.push({ x: x1 - 4, y: yEntry - 4, w: 8, h: 8, mark: { id: signal.id, kind: "signal", detail, time: signal.time, tip } });
+          ctx.fillStyle = "#ffffff";
+          ctx.textAlign = "center";
+          ctx.fillText(text.line1, bx + bw / 2, by + 14);
+          ctx.fillText(text.line2, bx + bw / 2, by + 28);
+          ctx.textAlign = "left";
+          // handles: round on the entry, square on the corners (look only)
+          ctx.fillStyle = "#ffffff";
+          ctx.strokeStyle = "#2962ff";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(x1, yEntry, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          for (const [hx, hy] of [[x1, yTp], [x1, ySl], [x1 + w, yEntry]] as const) {
+            roundRect(ctx, hx - 5, hy - 5, 10, 10, 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.lineWidth = 1;
+          hits.push({ x: x1, y: Math.min(yTp, ySl), w, h: Math.abs(yTp - ySl), mark });
+          hits.push({ x: bx, y: by, w: bw, h: bh, mark });
           continue;
         }
-        const endAt = signal.exitTime ?? signal.time + 15 * 60;
-        const x2 = xOf(endAt) ?? x1 + 36;
-        const ySl = yOf(signal.sl);
-        const yTp = yOf(signal.tp);
-        const buy = signal.side === "buy";
-        if (ySl != null && yTp != null) {
-          const left = Math.min(x1, x2);
-          const top = Math.min(ySl, yTp);
-          const w = Math.max(Math.abs(x2 - x1), 28);
-          const h = Math.max(Math.abs(yTp - ySl), 8);
-          ctx.fillStyle = signal.status === "TP"
-            ? "rgba(22,163,74,0.12)"
-            : signal.status === "SL"
-              ? "rgba(220,38,38,0.12)"
-              : "rgba(100,116,139,0.08)";
-          ctx.fillRect(left, top, w, h);
-        }
-        const between = study.last >= Math.min(signal.sl, signal.tp) && study.last <= Math.max(signal.sl, signal.tp);
-        const text = signalPill(signal.side, signal.status, learnAxisTime(signal.time), signal.status === "open" && between);
-        const py = signal.side === "buy" ? yEntry + 8 : yEntry - 22;
-        pill(ctx, x1 + 8, py, text, buy ? "#16a34a" : "#dc2626", "#ffffff");
-        hits.push({
-          x: x1 + 8, y: py, w: text.length * 6.2 + 8, h: 14,
-          mark: { id: signal.id, kind: "signal", detail, time: signal.time, tip, low: Math.min(signal.sl, signal.tp), high: Math.max(signal.sl, signal.tp) },
-        });
+        // finished: entry dot, dotted path to the exit, ✓ / ✗ / ⏱ icon (click to open the box again)
+        const exitX = signal.exitTime != null ? xAt(signal.exitTime) : null;
+        const exitY = signal.exit != null ? yOf(signal.exit) : null;
+        ctx.fillStyle = buy ? "#16a34a" : "#dc2626";
+        ctx.beginPath();
+        ctx.arc(x1, yEntry, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        hits.push({ x: x1 - 5, y: yEntry - 5, w: 10, h: 10, mark });
+        if (exitX == null || exitY == null) continue;
+        const icon = exitIcon(signal.status);
+        ctx.strokeStyle = icon.color;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, yEntry);
+        ctx.lineTo(exitX, exitY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        ctx.fillStyle = icon.color;
+        ctx.beginPath();
+        ctx.arc(exitX, exitY, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "700 11px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(icon.glyph, exitX, exitY + 4);
+        ctx.textAlign = "left";
+        hits.push({ x: exitX - 10, y: exitY - 10, w: 20, h: 20, mark });
       }
     }
     if (layers.notes) {
@@ -734,6 +812,19 @@ function stackPills(points: readonly Anchor[]): number[] {
     ys.push(y);
   }
   return ys;
+}
+
+/** TradingView-style label: coloured box with white text, kept inside the pane. */
+function tvLabel(ctx: CanvasRenderingContext2D, cx: number, cy: number, text: string, fill: string, width: number): void {
+  ctx.font = "500 11px sans-serif";
+  const w = ctx.measureText(text).width + 14;
+  const h = 18;
+  const x = Math.min(Math.max(cx - w / 2, 2), Math.max(width - w - 2, 2));
+  ctx.fillStyle = fill;
+  roundRect(ctx, x, cy - h / 2, w, h, 4);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(text, x + 7, cy + 4);
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
