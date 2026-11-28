@@ -4,6 +4,7 @@ import { readLesson, type Lesson } from "./lesson";
 import { buildStudy, type Study } from "./study";
 import { crtMarks } from "./crtMarks";
 import { readSignalBook, type SignalBook } from "./signals";
+import type { ComponentBars } from "./components";
 import { readLevels, type LevelLine } from "./levels";
 import {
   emptyBuild,
@@ -28,6 +29,8 @@ export interface LearnJob {
   signalNow?: number;
   /** Chart timeframe in seconds. 75m CRT is drawn up to 15m charts. */
   tfSeconds?: number;
+  /** Closed 5-minute candles of the Nifty heavyweights for the CMP setup. */
+  components?: ComponentBars;
 }
 
 export interface LearnRead {
@@ -97,6 +100,7 @@ export function runJob(job: LearnJob, state: JobState | null): { read: LearnRead
       job.signalNow ?? job.now ?? 0,
       job.symbol ?? "NIFTY50",
       { left: job.left, right: job.right },
+      job.components,
     ),
   };
   return { read, state: { build, prev: job.bars } };

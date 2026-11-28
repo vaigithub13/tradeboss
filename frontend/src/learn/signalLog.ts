@@ -25,6 +25,9 @@ export interface SymbolBook {
   CRT75?: SavedStats;
   CRTD?: SavedStats;
   CRT?: SavedStats;
+  CMP?: SavedStats;
+  "CMP★"?: SavedStats;
+  "CMP·"?: SavedStats;
   "Δ✓"?: SavedStats;
   "Δ✗"?: SavedStats;
   breakdown?: BreakdownRow[];

@@ -4,10 +4,12 @@ import { mmss } from "./countdown";
 import { setupLabel, type BreakdownRow, type PlanCard, type SignalBook, type WatchSignal } from "./signals";
 import { emptySymbolBook, type SavedStats, type SignalsSummary, type SymbolBook } from "./signalLog";
 import { deltaLabel, hasFootprint, type DeltaTag } from "./footprint";
+import { CMP_MAX_RISK } from "./signals";
+import type { ComponentState, StockRow } from "./components";
 import { learnAxisTime } from "./time";
 
 const SETUPS = ["SWP", "FVG", "AMD"] as const;
-const COMPARE = ["FVG★", "FVG·", "UNI", "OTE"] as const;
+const COMPARE = ["FVG★", "FVG·", "UNI", "OTE", "CMP", "CMP★", "CMP·"] as const;
 const NAMES = ["NIFTY50", "SENSEX", "BANKNIFTY"] as const;
 
 function pct(rate: number | null): string {
@@ -63,6 +65,9 @@ export function SignalsPanel({
   clock,
   paused = false,
   deltaTags = {},
+  components,
+  componentsLoaded = false,
+  onCheckComponents,
 }: {
   symbol: string;
   book: SignalBook;
@@ -74,6 +79,10 @@ export function SignalsPanel({
   paused?: boolean;
   /** Δ tag per signal id from today's futures footprint */
   deltaTags?: Readonly<Record<string, DeltaTag>>;
+  /** Nifty heavyweights now; undefined for other symbols */
+  components?: ComponentState | null;
+  componentsLoaded?: boolean;
+  onCheckComponents?: () => void;
 }) {
   const live = summary?.live.bySymbol[symbol] ?? emptySymbolBook();
   const history = summary?.history?.bySymbol[symbol] ?? null;
@@ -84,6 +93,7 @@ export function SignalsPanel({
       </p>
       <p className="muted">⏳ Waiting → 📍 In zone, watching each 5-minute close → signal or cancel. One signal per setup per day. No new entry after 15:00. An open signal expires at 15:15.</p>
       {book.notes.map((note) => <p key={note} className="muted">{note}</p>)}
+      {components !== undefined && <Heavyweights state={components} loaded={componentsLoaded} onCheck={onCheckComponents} />}
       <h3>Plans</h3>
       {book.plans.length === 0 && <p>No plan on the closed 5-minute candles yet.</p>}
       {book.plans.map((plan) => (
@@ -265,6 +275,62 @@ function WhatWorks({ rows, windowRows }: { rows: BreakdownRow[]; windowRows: Bre
         </table>
       )}
     </>
+  );
+}
+
+function mark(point: number): string {
+  return point > 0 ? "▲" : point < 0 ? "▼" : "·";
+}
+
+function biasWord(row: StockRow): string {
+  return row.bias === "bull" ? "Bullish" : row.bias === "bear" ? "Bearish" : "Mixed";
+}
+
+function Heavyweights({ state, loaded, onCheck }: { state: ComponentState | null; loaded: boolean; onCheck?: () => void }) {
+  const tone = state?.verdict.direction === "up" ? "up" : state?.verdict.direction === "down" ? "down" : "flat";
+  return (
+    <section className="heavy" data-testid="learn-heavyweights-card">
+      <h3>
+        Heavyweights{" "}
+        {onCheck && <button type="button" className="ghost" onClick={onCheck}>Check now</button>}
+      </h3>
+      {!state ? (
+        <p className="muted">
+          {loaded
+            ? "Waiting for closed 5-minute candles of all four stocks today."
+            : "Loading HDFC Bank, ICICI Bank, Reliance and Airtel… If this stays, their candles are missing (the Stock Scanner's live subscribe feeds them)."}
+        </p>
+      ) : (
+        <>
+          <p className={`verdict ${tone}`} data-testid="learn-heavyweights-verdict">
+            <b>{state.verdict.text}</b>
+            <span className="muted"> · as of {learnAxisTime(state.asOf)} IST</span>
+          </p>
+          <table className="mini">
+            <thead>
+              <tr><th>Stock</th><th title="≈ Nifty 50 weight, NSE 31 Aug 2026">Wt%</th><th title="close vs today's open">Open</th><th title="close vs today's VWAP">VWAP</th><th title="last 5m BOS / CHoCH">Struct</th><th title="close beyond yesterday's high / low">PDH/L</th><th>Read</th></tr>
+            </thead>
+            <tbody>
+              {state.rows.map((row) => (
+                <tr key={row.id} className={row.bias}>
+                  <td title={`close ${row.close} · open ${row.open} · VWAP ${row.vwap}`}>{row.label}</td>
+                  <td>{row.weight}</td>
+                  <td>{mark(row.points.open)}</td>
+                  <td>{mark(row.points.vwap)}</td>
+                  <td>{mark(row.points.trend)}</td>
+                  <td>{mark(row.points.prevDay)}</td>
+                  <td><b>{biasWord(row)}</b> {row.score > 0 ? `+${row.score}` : row.score}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {state.warnings.map((warning) => <p key={warning} className="warnline">⚠ {warning}</p>)}
+        </>
+      )}
+      <p className="muted">
+        CMP setup: each stock scores +1/−1 for close vs today&apos;s open, vs VWAP, its last 5m BOS/CHoCH, and a close beyond yesterday&apos;s high/low; +2 or more is Bullish, −2 or less Bearish. When 3 of 4 agree, Nifty&apos;s own 5m price action gives the entry that way: a BOS/CHoCH, or a rejection candle after a pullback. SL beyond the trigger swing (the trigger candle and the two before); skipped if that is more than {CMP_MAX_RISK} points. TP 2R. One open at a time, two a day at most, 09:30–15:00. CMP★ = all four agree.
+      </p>
+    </section>
   );
 }
 

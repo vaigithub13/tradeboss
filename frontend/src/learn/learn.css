@@ -422,3 +422,19 @@
 .learn-dark .fp-cell { color: #d1d4dc; }
 .learn-dark .fp-cell .imb-b { color: #34d399; }
 .learn-dark .fp-cell .imb-s { color: #f87171; }
+
+/* ---------------------------------------------------------------- heavyweights (CMP) */
+.learn .heavy { border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px 8px; margin: 6px 0; }
+.learn .heavy h3 { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.learn .heavy .verdict { margin: 4px 0; padding: 4px 6px; border-radius: 4px; background: #f3f4f6; }
+.learn .heavy .verdict.up { background: #e6f4f1; color: #065f46; }
+.learn .heavy .verdict.down { background: #fdecee; color: #991b1b; }
+.learn .heavy tr.bull td:last-child { color: #089981; }
+.learn .heavy tr.bear td:last-child { color: #f23645; }
+.learn .heavy td { text-align: center; }
+.learn .heavy td:first-child { text-align: left; }
+.learn .heavy .warnline { color: #b45309; font-size: 12px; margin: 3px 0; }
+.learn-dark .heavy { border-color: #2a3142; }
+.learn-dark .heavy .verdict { background: #1c2230; }
+.learn-dark .heavy .verdict.up { background: #0f2a24; color: #6ee7b7; }
+.learn-dark .heavy .verdict.down { background: #2c1418; color: #fca5a5; }

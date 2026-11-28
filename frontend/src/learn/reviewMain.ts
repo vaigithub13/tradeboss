@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 
 import { readSignalBook } from "./signals";
+import type { ComponentBars } from "./components";
 import type { LearnBar } from "./structure";
 
 interface ReviewInput {
@@ -14,6 +15,7 @@ interface ReviewInput {
   symbol: string;
   left?: number;
   right?: number;
+  components?: ComponentBars;
 }
 
 const path = process.argv[2];
@@ -25,5 +27,5 @@ const input = JSON.parse(readFileSync(path, "utf8")) as ReviewInput;
 const book = readSignalBook(input.bars, input.now, input.symbol, {
   left: input.left ?? 3,
   right: input.right ?? 3,
-});
+}, input.components);
 process.stdout.write(JSON.stringify(book));

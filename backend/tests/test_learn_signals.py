@@ -90,3 +90,25 @@ def test_history_keeps_the_crt_rows_from_the_engine(tmp_path, monkeypatch):
     for key in ("CRT75", "CRTD", "CRT"):
         assert nifty[key]["signals"] == 7
         assert nifty[key]["avgRNet"] == 0.1
+
+
+def test_cmp_rows_split_by_all_four_agreeing():
+    from app.learn_signals import stats_book
+
+    rows = [
+        {"setup": "CMP", "status": "TP", "r": 2, "star": "True"},
+        {"setup": "CMP", "status": "SL", "r": -1, "star": "False"},
+        {"setup": "FVG", "status": "SL", "r": -1, "star": "True"},
+    ]
+    book = stats_book(rows)
+    assert book["CMP"]["signals"] == 2
+    assert book["CMP★"]["tp"] == 1 and book["CMP★"]["signals"] == 1
+    assert book["CMP·"]["sl"] == 1 and book["CMP·"]["signals"] == 1
+
+
+def test_heavyweight_candles_load_for_nifty_only(tmp_path):
+    from app.learn_signals import COMPONENTS, load_components
+
+    assert load_components(tmp_path, "SENSEX", 0, 1) is None
+    got = load_components(tmp_path, "NIFTY50", 0, 1)
+    assert got is not None and set(got) == set(COMPONENTS) and all(rows == [] for rows in got.values())

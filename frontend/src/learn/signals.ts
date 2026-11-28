@@ -12,6 +12,7 @@ import { isExpiryDay } from "./events";
 import { scanIct, tradesZone, type OverlapZone } from "./ict";
 import { istClock, istEpoch } from "./time";
 import { crtName, crtPairs, nextSession, type CrtPair, type CrtTf } from "./crt";
+import { componentReader, componentState, type ComponentBars, type ComponentState } from "./components";
 
 export const M5 = 300;
 export const RR = 2;
@@ -23,14 +24,19 @@ const FVG_BARS = 150;
 
 const LEVELS = new Set(["PDH", "PDL", "Week high", "Week low", "OR high", "OR low", "EQH", "EQL"]);
 
-export type SetupName = "SWP" | "FVG" | "AMD" | "UNI" | "OTE" | "CRT75" | "CRTD";
-export type StatKey = "all" | SetupName | "FVG★" | "FVG·" | "CRT";
+export type SetupName = "SWP" | "FVG" | "AMD" | "UNI" | "OTE" | "CRT75" | "CRTD" | "CMP";
+export type StatKey = "all" | SetupName | "FVG★" | "FVG·" | "CRT" | "CMP★" | "CMP·";
+/** CMP: the stop beyond the trigger swing may be at most this many points; wider setups are skipped. */
+export const CMP_MAX_RISK = 20;
+const CMP_PER_DAY = 2;
+const CMP_FROM = 9 * 60 + 30;
 /** A CRT signal needs its range target at least this many R away. Same rule as AurumBoss. */
 export const CRT_MIN_R = 2;
 
 export function setupLabel(setup: string): string {
   if (setup === "CRT75") return "CRT 75m";
   if (setup === "CRTD") return "CRT D1";
+  if (setup === "CMP") return "Heavyweights";
   return setup;
 }
 export type SignalSide = "buy" | "sell";
@@ -133,6 +139,8 @@ export interface SignalBook {
   trend: "up" | "down" | null;
   price: number | null;
   breakdown: BreakdownRow[];
+  /** Nifty heavyweights now (CMP setup); null without component candles */
+  components?: ComponentState | null;
 }
 
 export function emptyStats(): SetupStats {
@@ -149,6 +157,7 @@ export function emptyBook(): SignalBook {
       all: emptyStats(), SWP: emptyStats(), FVG: emptyStats(), AMD: emptyStats(),
       UNI: emptyStats(), OTE: emptyStats(), "FVG★": emptyStats(), "FVG·": emptyStats(),
       CRT75: emptyStats(), CRTD: emptyStats(), CRT: emptyStats(),
+      CMP: emptyStats(), "CMP★": emptyStats(), "CMP·": emptyStats(),
     },
     trend: null,
     price: null,
@@ -465,6 +474,90 @@ function amdSignals(bars: readonly LearnBar[], structure: Structure, lesson: Les
   return signals;
 }
 
+function shortName(label: string): string {
+  return label === "HDFC Bank" ? "HDFC" : label === "ICICI Bank" ? "ICICI" : label === "Reliance" ? "REL" : label;
+}
+
+/**
+ * CMP (heavyweights): the four largest Nifty stocks give the direction (3 of 4 agree, read from
+ * their closed 5m candles), then Nifty's own 5m price action gives the entry in that direction:
+ * a BOS/CHoCH that way, or a rejection candle after a pullback (it takes out the last three
+ * candles' low for a BUY, high for a SELL). SL beyond the trigger swing (the trigger candle and the
+ * two before it) plus 0.1 ATR. Skipped when that stop is wider than 20 points. TP 2R.
+ * One open CMP signal at a time, at most two a day, entries 09:30–15:00.
+ */
+export function cmpSignals(
+  bars: readonly LearnBar[],
+  events: readonly BreakEvent[],
+  components: ComponentBars,
+  symbol: string,
+  now: number,
+): { signals: WatchSignal[]; done: PlanDone[] } {
+  const signals: WatchSignal[] = [];
+  const done: PlanDone[] = [];
+  const reader = componentReader(components);
+  const breaks = new Map<number, BreakEvent>();
+  for (const event of events) breaks.set(event.index, event);
+  const perDay = new Map<string, number>();
+  const skipped = new Set<string>();
+  let open: WatchSignal | null = null;
+  for (let i = 3; i < bars.length; i += 1) {
+    const bar = bars[i]!;
+    const closeAt = closeOf(bar);
+    if (closeAt > now) break;
+    if (!entryAllowed(closeAt) || istClock(closeAt).minutes < CMP_FROM) continue;
+    if (open) {
+      if (scoreSignal(open, bars, closeAt).status === "open") continue;
+      open = null;
+    }
+    const at = reader.at(bar.time);
+    const direction = at?.verdict.direction;
+    if (!at || !direction) continue;
+    const up = direction === "up";
+    const side: SignalSide = up ? "buy" : "sell";
+    const before = bars.slice(i - 3, i);
+    const event = breaks.get(i);
+    const bos = event != null && event.direction === direction;
+    const pullback = up ? bar.low <= Math.min(...before.map((b) => b.low)) : bar.high >= Math.max(...before.map((b) => b.high));
+    const rejection = isRejection(bar, up) && pullback;
+    if (!bos && !rejection) continue;
+    const day = istClock(bar.time).day;
+    if ((perDay.get(day) ?? 0) >= CMP_PER_DAY) continue;
+    const swing = bars.slice(i - 2, i + 1);
+    const slLevel = up ? Math.min(...swing.map((b) => b.low)) : Math.max(...swing.map((b) => b.high));
+    const atr = atrAtBar(bars, i);
+    const sl = up ? slLevel - SL_BUFFER * atr : slLevel + SL_BUFFER * atr;
+    const risk = up ? bar.close - sl : sl - bar.close;
+    if (risk <= 0) continue;
+    const trigger = bos ? `${event!.kind === "bos" ? "BOS" : "CHoCH"} ${direction}` : `${up ? "bullish" : "bearish"} rejection after a pullback`;
+    if (risk > CMP_MAX_RISK) {
+      const key = `${day}-${side}-${trigger}`;
+      if (!skipped.has(key)) {
+        skipped.add(key);
+        done.push({
+          setup: "CMP", side, title: `Heavyweights ${direction.toUpperCase()} · Nifty 5m ${trigger}`,
+          text: `Skipped ${clockText(closeAt)} — the stop beyond the trigger swing is ${round2(risk)} pts, more than ${CMP_MAX_RISK}`,
+          result: "not_counted", time: closeAt,
+        });
+      }
+      continue;
+    }
+    const agree = up ? at.verdict.bull : at.verdict.bear;
+    const names = at.rows.map((row) => `${shortName(row.label)}${row.bias === "bull" ? "↑" : row.bias === "bear" ? "↓" : "–"}`).join(" ");
+    const signal = makeSignal(
+      "CMP", side, symbol, bar, slLevel, atr, null, "2R",
+      `Heavyweights ${direction.toUpperCase()} ${agree}/4 (${names}). Nifty 5m ${trigger}. SL beyond the trigger swing, ${round2(risk)} pts. TP 2R.`,
+    );
+    if (!signal) continue;
+    signal.star = at.verdict.all;
+    signals.push(signal);
+    done.push({ setup: "CMP", side, title: signal.why, text: "Triggered — signal", result: "signal", time: signal.time });
+    perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    open = signal;
+  }
+  return { signals, done };
+}
+
 function crtSetup(tf: CrtTf): SetupName {
   return tf === "75m" ? "CRT75" : "CRTD";
 }
@@ -587,6 +680,9 @@ export function tally(signals: readonly WatchSignal[]): Record<StatKey, SetupSta
     CRT75: block(signals.filter((row) => row.setup === "CRT75")),
     CRTD: block(signals.filter((row) => row.setup === "CRTD")),
     CRT: block(signals.filter((row) => row.setup === "CRT75" || row.setup === "CRTD")),
+    CMP: block(signals.filter((row) => row.setup === "CMP")),
+    "CMP★": block(signals.filter((row) => row.setup === "CMP" && row.star)),
+    "CMP·": block(signals.filter((row) => row.setup === "CMP" && !row.star)),
   };
 }
 
@@ -898,6 +994,8 @@ export interface BookParts {
   gaps: readonly StudyBox[];
   now: number;
   symbol: string;
+  /** closed 5m candles of the Nifty heavyweights, by component id (Nifty only) */
+  components?: ComponentBars;
 }
 
 export function bookFromParts(input: BookParts): SignalBook {
@@ -927,6 +1025,9 @@ export function bookFromParts(input: BookParts): SignalBook {
   const fvg = fvgSignals(bars, structure, gaps, input.symbol, scan.overlaps);
   const amd = amdSignals(bars, structure, lesson, input.symbol);
   const crt = crtSignals(bars, structure.events, input.now, input.symbol);
+  const cmp = input.components && input.symbol === "NIFTY50"
+    ? cmpSignals(bars, structure.events, input.components, input.symbol, input.now)
+    : { signals: [], done: [] };
   const models = scan.hits.flatMap((hit) => {
     const bar = bars[hit.index];
     if (!bar) return [];
@@ -934,7 +1035,7 @@ export function bookFromParts(input: BookParts): SignalBook {
     return signal ? [signal] : [];
   });
   const scored = attachContext(
-    [...swp.signals, ...fvg.signals, ...amd, ...models, ...crt.signals]
+    [...swp.signals, ...fvg.signals, ...amd, ...models, ...crt.signals, ...cmp.signals]
       .map((signal) => scoreSignal(signal, bars, input.now))
       .sort((a, b) => a.time - b.time),
     bars,
@@ -945,13 +1046,14 @@ export function bookFromParts(input: BookParts): SignalBook {
   const planned = buildPlans(bars, structure, lesson, gaps, scored, input.now, price, atr);
   return {
     plans: planned.plans,
-    done: [...swp.done, ...fvg.done, ...crt.done].filter((item) => item.time <= input.now).sort((a, b) => b.time - a.time).slice(0, 8),
+    done: [...swp.done, ...fvg.done, ...crt.done, ...cmp.done].filter((item) => item.time <= input.now).sort((a, b) => b.time - a.time).slice(0, 8),
     notes: planned.notes,
     signals: scored,
     stats: tally(scored),
     trend: trendAt(structure.events, bars[bars.length - 1]!.time),
     price,
     breakdown: whatWorks(scored),
+    components: input.components && input.symbol === "NIFTY50" ? componentState(bars, input.components, input.now) : null,
   };
 }
 
@@ -1095,6 +1197,7 @@ export function readSignalBook(
   now: number,
   symbol: string,
   pivots?: { left?: number; right?: number },
+  components?: ComponentBars,
 ): SignalBook {
   const closed = bars.filter((bar) => closeOf(bar) <= now);
   if (closed.length >= 3) {
@@ -1105,7 +1208,7 @@ export function readSignalBook(
   const levels = readLevels(closed);
   const lesson = readLesson({ bars: closed, structure, levels, timeframe: "5m", symbol });
   const gaps = freshGapState(closed, gapSeeds(closed));
-  return bookFromParts({ bars: closed, structure, lesson, gaps, now, symbol });
+  return bookFromParts({ bars: closed, structure, lesson, gaps, now, symbol, components });
 }
 
 /** Walk the cursor forward. The book at the last close matches one pass over the whole series. */

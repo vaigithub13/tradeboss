@@ -30,6 +30,7 @@ import { loadSignalSummary, runSignalReview, type SignalsSummary } from "./signa
 import { SignalsPanel } from "./SignalsPanel";
 import { FootprintPanel } from "./FootprintPanel";
 import { closedBars as closedFp, deltaTags, fetchFootprint, hasFootprint, type DeltaTag } from "./footprint";
+import { COMPONENTS, type CompBar } from "./components";
 import { emptyBook } from "./signals";
 import { closedBars, shownBars, type LearnBar } from "./structure";
 import type { StudyLayers, StudyNote } from "./study";
@@ -121,6 +122,8 @@ export function LearnTab({
   const [tab, setTab] = useState<"layers" | "events" | "explain" | "notes" | "ict" | "signals" | "practice">("layers");
   const [showFp, setShowFp] = useState(false);
   const [fpTags, setFpTags] = useState<Record<string, DeltaTag>>({});
+  const [compBars, setCompBars] = useState<Record<string, CompBar[]> | null>(null);
+  const [compTick, setCompTick] = useState(0);
   const [ictFocus, setIctFocus] = useState("");
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -384,6 +387,7 @@ export function LearnTab({
       m5: closedBars(signalSource, replay ? cursor : null),
       signalNow: (replay && cursor != null ? cursor : signalSource.at(-1)?.time) ?? 0,
       tfSeconds: TF_SECONDS[timeframe] ?? 300,
+      components: symbol === "NIFTY50" && compBars ? compBars : undefined,
     };
     const id = ++req.current;
     if (workerRef.current) {
@@ -393,7 +397,38 @@ export function LearnTab({
     const done = runJob(job, jobState.current);
     jobState.current = done.state;
     setRead(done.read);
-  }, [candles, chartBars, cursor, left, m5Extra, rangeSwings, replay, right, symbol, timeframe]);
+  }, [candles, chartBars, compBars, cursor, left, m5Extra, rangeSwings, replay, right, symbol, timeframe]);
+
+  // Nifty heavyweights (CMP setup): their 5m candles, fetched again at each new 5m candle.
+  const m5Last = (timeframe === "5m" ? chartBars : m5Extra).at(-1)?.time ?? 0;
+  useEffect(() => {
+    if (symbol !== "NIFTY50" || bars) {
+      setCompBars(null);
+      return;
+    }
+    const ac = new AbortController();
+    const query = (folder: string) =>
+      replay && cursor != null
+        ? learnReplayQuery({ symbol: folder, timeframe: "5m", sessions: ["normal"], limit: 800 }, cursor)
+        : { symbol: folder, timeframe: "5m" as const, sessions: ["normal" as const], limit: 800 };
+    void Promise.all(
+      COMPONENTS.map((c) =>
+        fetchCandles(query(c.symbol), ac.signal).then((page) => [
+          c.id,
+          page.candles
+            .filter((x) => !(replay && cursor != null) || x.time + 300 <= cursor)
+            .map((x) => ({ time: x.time, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume })),
+        ] as const),
+      ),
+    )
+      .then((entries) => {
+        if (!ac.signal.aborted) setCompBars(Object.fromEntries(entries));
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setCompBars(null);
+      });
+    return () => ac.abort();
+  }, [bars, compTick, cursor, m5Last, replay, symbol]);
 
   useEffect(() => {
     const overlay = overlayRef.current;
@@ -509,6 +544,14 @@ export function LearnTab({
         }}>Replay</button>
         <button type="button" className="ghost" aria-pressed={showFp} data-testid="learn-footprint-toggle" onClick={() => setShowFp((on) => !on)}
           title="Estimated bid × ask volume per price from the near-month future">Footprint</button>
+        {symbol === "NIFTY50" && (
+          <button type="button" className="ghost" data-testid="learn-heavyweights" title="Check HDFC Bank, ICICI Bank, Reliance and Airtel now"
+            onClick={() => {
+              setCompTick((n) => n + 1);
+              setPracticeHold(false);
+              setTab("signals");
+            }}>Heavyweights</button>
+        )}
         <div className="head-right">
           <span className="status">
             <i className={`dot ${feed === "live" ? "live" : feed === "replay" ? "replay" : ""}`} />
@@ -757,6 +800,9 @@ export function LearnTab({
                 book={read?.signals ?? emptyBook()}
                 summary={summary}
                 deltaTags={fpTags}
+                components={symbol === "NIFTY50" ? (read?.signals.components ?? null) : undefined}
+                componentsLoaded={compBars != null}
+                onCheckComponents={() => setCompTick((n) => n + 1)}
                 reviewNote={reviewNote}
                 clock={replay && cursor != null ? cursor : clock}
                 paused={replay}

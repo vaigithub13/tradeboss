@@ -26,7 +26,14 @@ log = logging.getLogger("tradeboss.learn.signals")
 IST = ZoneInfo("Asia/Kolkata")
 SYMBOLS = ("NIFTY50", "SENSEX", "BANKNIFTY")
 SETUPS = ("SWP", "FVG", "AMD")
-COMPARE = ("UNI", "OTE", "FVG★", "FVG·", "CRT75", "CRTD", "CRT")
+COMPARE = ("UNI", "OTE", "FVG★", "FVG·", "CRT75", "CRTD", "CRT", "CMP", "CMP★", "CMP·")
+# Nifty heavyweights for the CMP setup: component id -> candle store folder (same as components.ts)
+COMPONENTS = {
+    "HDFCBANK": "NSE_EQ_INE040A01034",
+    "ICICIBANK": "NSE_EQ_INE090A01021",
+    "RELIANCE": "NSE_EQ_INE002A01018",
+    "BHARTIARTL": "NSE_EQ_INE397D01024",
+}
 FIELDS = ["id", "symbol", "setup", "side", "time", "entry", "sl", "tp", "risk", "tpNote", "why", "status", "exitTime", "exit", "r", "star", "delta"]
 _BUNDLE: Path | None = None
 
@@ -97,7 +104,7 @@ def ist_day(epoch: int) -> str:
     return datetime.fromtimestamp(int(epoch), IST).date().isoformat()
 
 
-def load_m5(candles_dir: Path, symbol: str, start: int, end: int) -> list[dict[str, float]]:
+def load_m5(candles_dir: Path, symbol: str, start: int, end: int, volume: bool = False) -> list[dict[str, float]]:
     """Closed-session 5-minute candles, resampled the same way the chart is."""
     from app.data.service import get_candles
     from app.data.store import CandleStore, SymbolNotFound
@@ -107,10 +114,20 @@ def load_m5(candles_dir: Path, symbol: str, start: int, end: int) -> list[dict[s
         result = get_candles(store, symbol, "5m", from_time=start, to_time=end, session_types=("normal",))
     except SymbolNotFound:
         return []
-    return [
-        {"time": int(bar["time"]), "open": float(bar["open"]), "high": float(bar["high"]), "low": float(bar["low"]), "close": float(bar["close"])}
-        for bar in result.candles
-    ]
+    rows = []
+    for bar in result.candles:
+        row = {"time": int(bar["time"]), "open": float(bar["open"]), "high": float(bar["high"]), "low": float(bar["low"]), "close": float(bar["close"])}
+        if volume:
+            row["volume"] = float(bar.get("volume") or 0)
+        rows.append(row)
+    return rows
+
+
+def load_components(candles_dir: Path, symbol: str, start: int, end: int) -> dict[str, list[dict[str, float]]] | None:
+    """Heavyweight candles for the CMP setup (Nifty only). None for other symbols."""
+    if symbol != "NIFTY50":
+        return None
+    return {name: load_m5(candles_dir, folder, start, end, True) for name, folder in COMPONENTS.items()}
 
 
 def bundle_engine() -> Path:
@@ -130,9 +147,16 @@ def bundle_engine() -> Path:
     return out
 
 
-def run_book(bars: list[dict[str, float]], now: int, symbol: str) -> dict[str, Any]:
+def run_book(
+    bars: list[dict[str, float]],
+    now: int,
+    symbol: str,
+    components: dict[str, list[dict[str, float]]] | None = None,
+) -> dict[str, Any]:
     """Score closed 5-minute candles with the same engine the chart uses."""
-    payload = {"bars": bars, "now": now, "symbol": symbol, "left": 3, "right": 3}
+    payload: dict[str, Any] = {"bars": bars, "now": now, "symbol": symbol, "left": 3, "right": 3}
+    if components is not None:
+        payload["components"] = components
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as handle:
         json.dump(payload, handle)
         src = handle.name
@@ -172,11 +196,14 @@ def _star(row: dict[str, Any]) -> bool:
 
 
 def stats_book(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    book = {"all": _stats_of(rows), **{name: _stats_of([row for row in rows if row.get("setup") == name]) for name in (*SETUPS, "UNI", "OTE", "CRT75", "CRTD")}}
+    book = {"all": _stats_of(rows), **{name: _stats_of([row for row in rows if row.get("setup") == name]) for name in (*SETUPS, "UNI", "OTE", "CRT75", "CRTD", "CMP")}}
     book["CRT"] = _stats_of([row for row in rows if row.get("setup") in ("CRT75", "CRTD")])
     fvg = [row for row in rows if row.get("setup") == "FVG"]
     book["FVG★"] = _stats_of([row for row in fvg if _star(row)])
     book["FVG·"] = _stats_of([row for row in fvg if not _star(row)])
+    cmp = [row for row in rows if row.get("setup") == "CMP"]
+    book["CMP★"] = _stats_of([row for row in cmp if _star(row)])
+    book["CMP·"] = _stats_of([row for row in cmp if not _star(row)])
     book["Δ✓"] = _stats_of([row for row in rows if row.get("delta") == "yes"])
     book["Δ✗"] = _stats_of([row for row in rows if row.get("delta") == "no"])
     return book
@@ -279,7 +306,7 @@ def review_symbol(candles_dir: Path, symbol: str, day: date) -> list[dict[str, A
     bars = load_m5(candles_dir, symbol, start, _session_end(day))
     if len(bars) < 3:
         return []
-    book = run_book(bars, _session_end(day), symbol)
+    book = run_book(bars, _session_end(day), symbol, load_components(candles_dir, symbol, start, _session_end(day)))
     key = day.isoformat()
     return [row for row in book.get("signals", []) if ist_day(int(row["time"])) == key]
 
@@ -323,7 +350,7 @@ def write_history(data_dir: Path, candles_dir: Path, start: date, end: date) -> 
         if len(bars) < 3:
             by_symbol[symbol] = empty_symbol_book()
             continue
-        book = run_book(bars, int(bars[-1]["time"]) + 300, symbol)
+        book = run_book(bars, int(bars[-1]["time"]) + 300, symbol, load_components(candles_dir, symbol, start_epoch, end_epoch))
         stats = book.get("stats") or {}
         by_symbol[symbol] = {
             "all": _from_engine(stats.get("all")),
