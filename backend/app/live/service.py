@@ -42,6 +42,7 @@ from app.live.overlay import LiveOverlay
 from app.live.persist import ReconcileState, is_stored, upsert_bars
 from app.live.reconcile import reconcile_missed, reconcile_today
 from app.live.recorder import BINARY, RECV, SENT, Recorder, recording_path
+from app.live.ticks import FuturesTickRecorder, future_keys
 from app.live.session_days import listed_session
 from app.options.history import OptionHistoryStore, capture_session
 from app.paper.catchup import PAPER_BAR_SOURCES, bar_minute, replay_into
@@ -126,6 +127,9 @@ class LiveConfig:
     sensex_live_enabled: bool = False
     spread_recorder_enabled: bool = False
     spreads_dir: Path | None = None
+    #: front Nifty (and Sensex when live) futures ticks -> data/ticks/<SYMBOL>/<day>.parquet; off in tests by default
+    tick_recorder_enabled: bool = False
+    ticks_dir: Path | None = None
     paper_dir: Path | None = None
     #: after the reconcile, the nearest weekly's options (ATM +/- 5 over the day's range) go here; None = off
     option_history_dir: Path | None = None
@@ -192,6 +196,9 @@ class LiveService:
             on_views_changed=self.refresh_subscriptions,
         )
         self._spreads = None
+        self.ticks: FuturesTickRecorder | None = (
+            FuturesTickRecorder(cfg.ticks_dir or (cfg.state_dir.parent / "ticks")) if cfg.tick_recorder_enabled else None
+        )
         self._refused_logged: tuple[str, ...] = ()  # the option keys the cap refused, as last logged
         self._day_files_closed = False
         self.vix = VixSeries()
@@ -231,6 +238,8 @@ class LiveService:
         if not self.enabled:
             return
         self._resume_paper()
+        if self.ticks is not None:
+            self.ticks.start()
         self.refresh_subscriptions()
         self._tasks += [
             asyncio.create_task(self.connection.run(), name="live-feed"),
@@ -249,6 +258,11 @@ class LiveService:
         if self.connection.lock is not None:
             self.connection.lock.release()
         self.recorder.close()
+        if self.ticks is not None:
+            try:
+                await asyncio.to_thread(self.ticks.stop)
+            except Exception as exc:  # noqa: BLE001 - shutdown goes on
+                log.error("tick recorder stop failed: %s", exc)
         self.close_day_files()
         set_overlay(None)
 
@@ -282,6 +296,11 @@ class LiveService:
             self.recorder.write(RECV, BINARY, raw, wall)
         except OSError as exc:  # a full disk must not stop the live view
             log.error("recorder write failed: %s", exc)
+        if self.ticks is not None:
+            try:
+                self.ticks.offer(raw, wall)  # a queue put; parsing and writes happen on the recorder's own thread
+            except Exception:  # noqa: BLE001 - the futures tick recorder must never stop the feed
+                pass
         self.paper.on_depth(raw)  # before the engine: a bar this frame closes sees this frame's quotes
         with self._elock:
             self.engine.on_frame(raw, wall)
@@ -631,6 +650,9 @@ class LiveService:
         if self._spreads is not None:
             self._spreads.flush()
         self.refresh_subscriptions()
+        # 5. futures ticks: earlier days' JSONL, and today's after 16:35, become Parquet (off the loop thread)
+        if self.ticks is not None:
+            await asyncio.to_thread(self.ticks.compact_due, local)
 
     def _warn_backfill_missing(self, key: str, waited: float, now: float) -> None:
         """At most once a minute per instrument (an unanswered gap is released and withheld again every pass)."""
@@ -776,6 +798,12 @@ class LiveService:
 
     def refresh_subscriptions(self) -> None:
         self.connection.set_keys(self.subscription_keys())
+        if self.ticks is not None:
+            try:
+                self.ticks.set_keys(future_keys(current_index(self.cfg.instruments_dir), self.cfg.sensex_live_enabled,
+                                                SENSEX_INDEX_KEY))
+            except Exception as exc:  # noqa: BLE001 - the recorder keeps its last keys
+                log.error("tick recorder keys: %s", exc)
 
     # ------------------------------------------------------------------ status
     def _volume_known(self, symbol: str) -> bool:
@@ -804,6 +832,7 @@ class LiveService:
             "market": {None: "unknown", True: "open", False: "closed"}[mo],
             "day": None if self.engine.day is None else self.engine.day.isoformat(),
             "recording": self.recorder.active,
+            "futures_ticks": self.ticks.status() if self.ticks is not None else None,
             "keys": self.connection._desired,  # noqa: SLF001 - informational
             "withheld": [k for k in self.engine.keys() if not self.engine.publishable(k)],
             "unreconciled": [[d.isoformat(), k] for d, k, _stage in self.state.not_final()],
@@ -848,6 +877,8 @@ def build_service() -> LiveService:
         sensex_live_enabled=settings.sensex_live_enabled,
         spread_recorder_enabled=settings.spread_recorder_enabled,
         spreads_dir=settings.data_dir / "spreads",
+        tick_recorder_enabled=settings.tick_recorder_enabled,
+        ticks_dir=settings.data_dir / "ticks",
         paper_dir=settings.data_dir / "paper",
         option_history_dir=settings.data_dir / "option_history",
     )

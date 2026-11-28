@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     # Options tab: full chain snapshots every 5 minutes for nearest + next expiry (data/options/).
     options_recorder_enabled: bool = True
 
+    # Futures tick recorder (front Nifty, and Sensex when live): data/ticks/<SYMBOL>/<day>.parquet for footprint
+    # research. A worker thread writes in batches; set TICK_RECORDER_ENABLED=false to turn it off.
+    tick_recorder_enabled: bool = True
+
     # Option book recorder. Stays off until it is turned on after the first live session.
     spread_recorder_enabled: bool = False
 
