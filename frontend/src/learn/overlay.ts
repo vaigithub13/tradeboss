@@ -4,6 +4,7 @@ import { planEdges, placePatternPill, studyTip, zoneStudy, type Rect } from "./c
 import { clearOf, edgeText, stackEdge } from "./edgeLabels";
 import { sourceTags, strengthDots } from "./zones";
 import { exitIcon, labelYs, positionText, showFullBox, TV_GREEN, TV_GREY, TV_RED } from "./positionTool";
+import { bubbleRadius, bubbleTip, kQty, type BigTrade } from "./bigtrades";
 import type { WatchSignal } from "./signals";
 import { nearPrice } from "./sanity";
 import type { Study, StudyBox, StudyLabel, StudyLayers, StudyNote } from "./study";
@@ -129,6 +130,7 @@ export class LearnOverlay implements ISeriesPrimitive<Time> {
   private showFaint = false;
   private countdown: string | null = null;
   private background = "rgba(255,255,255,0.85)";
+  private bubbles: { trades: BigTrade[]; minQty: number; future: string } | null = null;
   hits: HitBox[] = [];
   private chart: IChartApi | null = null;
   private series: ISeriesApi<"Candlestick"> | null = null;
@@ -182,7 +184,10 @@ export class LearnOverlay implements ISeriesPrimitive<Time> {
     countdown?: string | null;
     /** Backing for right-edge text, so a label stays readable over a candle. */
     background?: string;
+    /** Big trades bubbles (futures prints moved onto the index); null hides them */
+    bubbles?: { trades: BigTrade[]; minQty: number; future: string } | null;
   }): void {
+    this.bubbles = input.bubbles ?? null;
     this.study = input.study;
     this.layers = input.layers;
     this.labelLimit = input.limit;
@@ -718,6 +723,51 @@ export class LearnOverlay implements ISeriesPrimitive<Time> {
       }
       ctx.globalAlpha = 1;
       if (item.mark) hits.push({ ...rect, mark: item.mark });
+    }
+    if (this.bubbles && this.bubbles.trades.length > 0) {
+      // Big trades: a bubble on the candle that holds the print, at its price on the index
+      const data = series.data() as readonly { time: Time }[];
+      const times = data.map((bar) => bar.time as number);
+      const barOf = (time: number): number | null => {
+        let lo = 0;
+        let hi = times.length - 1;
+        let found = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (times[mid]! <= time) {
+            found = mid;
+            lo = mid + 1;
+          } else hi = mid - 1;
+        }
+        return found < 0 ? null : times[found]!;
+      };
+      const ordered = [...this.bubbles.trades].sort((a, b) => b.q - a.q); // big ones underneath
+      for (const trade of ordered) {
+        const start = barOf(trade.t);
+        const x = start == null ? null : xOf(start);
+        const y = yOf(trade.p);
+        if (x == null || y == null) continue;
+        const r = bubbleRadius(trade.q, this.bubbles.minQty);
+        const buy = trade.side === "buy";
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = buy ? "#16a34a" : "#dc2626";
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = "rgba(255,255,255,0.9)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+        if (r >= 13) {
+          const text = kQty(trade.q);
+          ctx.font = `700 ${r >= 18 ? 11 : 9}px sans-serif`;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(text, x - ctx.measureText(text).width / 2, y + 4);
+        }
+        const tip = bubbleTip(trade, this.bubbles.future);
+        hits.push({ x: x - r, y: y - r, w: 2 * r, h: 2 * r, mark: { id: `big-${trade.t}-${trade.q}`, kind: "bigtrade", detail: tip, time: trade.t, tip } });
+      }
     }
     this.hits = hits;
     ctx.restore();

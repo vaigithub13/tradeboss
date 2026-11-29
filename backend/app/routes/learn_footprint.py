@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -40,3 +40,32 @@ def get_footprint(
     except ValueError as exc:
         raise HTTPException(400, "day must be YYYY-MM-DD") from exc
     return service().footprint(symbol, when, tf, row, today)
+
+
+@router.get("/bigtrades")
+def get_big_trades(
+    symbol: str = "NIFTY50",
+    day: str | None = None,
+    min_lots: float = Query(100, gt=0, le=10_000),
+) -> dict[str, object]:
+    """Big aggressive futures prints (watch only), placed on the index chart."""
+    today = datetime.now(IST).date()
+    try:
+        when = date.fromisoformat(day) if day else today
+    except ValueError as exc:
+        raise HTTPException(400, "day must be YYYY-MM-DD") from exc
+    return service().big_trades(symbol, when, min_lots, today, index_closes(symbol, when))
+
+
+def index_closes(symbol: str, day: date) -> dict[int, float]:
+    """Index 1-minute closes of `day` (live rows included) for the futures-to-index shift."""
+    from app.data.service import get_candles
+    from app.routes.candles import get_store
+
+    start = int(datetime.combine(day, time(9, 15), IST).timestamp())
+    end = int(datetime.combine(day, time(15, 30), IST).timestamp())
+    try:
+        result = get_candles(get_store(), symbol, "1m", from_time=start, to_time=end, session_types=("normal",))
+    except Exception:  # noqa: BLE001 - without index candles the prices stay on the future
+        return {}
+    return {int(c["time"]): float(c["close"]) for c in result.candles}

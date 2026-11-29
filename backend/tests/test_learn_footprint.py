@@ -244,3 +244,35 @@ def test_review_tags_signals_with_the_footprint_delta(tmp_path):
     book = stats_book(rows)
     assert book["Δ✓"]["tp"] == 1 and book["Δ✓"]["signals"] == 1
     assert book["Δ✗"]["sl"] == 1 and book["Δ✗"]["signals"] == 1
+
+
+# ---------------------------------------------------------------- big trades
+def test_big_prints_are_kept_with_their_side():
+    book = MinuteBook()
+    book.add(ms(9, 15, 1), 100.0, 1000, 99.9, 100.0)
+    book.add(ms(9, 15, 2), 100.0, 1000 + 6500, 99.9, 100.1)  # 6500 at the ask: big buy
+    book.add(ms(9, 15, 3), 100.05, 1000 + 6500 + 65, 100.0, 100.1)  # small, not kept
+    book.add(ms(9, 15, 4), 99.9, 1000 + 6500 + 65 + 1950, 99.8, 99.9)  # 1950 at the bid: kept (floor 1300)
+    assert book.big == [[ms(9, 15, 2), 100.0, 6500, 1], [ms(9, 15, 4), 99.9, 1950, -1]]
+    again = MinuteBook.from_json(json.loads(json.dumps(book.to_json())))
+    assert again.big == book.big
+
+
+def test_big_trades_filter_by_lots_and_move_onto_the_index(tmp_path):
+    rec, ins = tmp_path / "rec", tmp_path / "ins"
+    rec.mkdir()
+    _instruments(ins, "2026-11-27")
+    _write(rec / "2026-11-27.bin", [
+        _frame(ms(9, 15, 1), 100.0, 1000, 99.9, 100.0),
+        _frame(ms(9, 15, 2), 100.0, 7500, 99.9, 100.1),  # 100 lots bought
+        _frame(ms(9, 16, 5), 99.9, 9450, 99.8, 99.9),  # 30 lots sold
+    ])
+    service = FootprintService(rec, ins, tmp_path / "cache")
+    minute = ms(9, 15) // 1000
+    body = service.big_trades("NIFTY50", DAY, 100, date(2026, 11, 28), {minute: 90.0})
+    assert body["future"] == "NIFTY FUT 29 DEC 26" and body["mapped"] is True
+    assert body["trades"] == [{"t": ms(9, 15, 2) // 1000, "p": 90.0, "fp": 100.0, "q": 6500, "lots": 100.0, "side": "buy"}]
+    small = service.big_trades("NIFTY50", DAY, 20, date(2026, 11, 28), {minute: 90.0})
+    assert [t["side"] for t in small["trades"]] == ["buy", "sell"]
+    assert small["trades"][1]["p"] == 89.9  # 9:16 has no index close: the 9:15 shift (10) is used
+    assert service.big_trades("SENSEX", DAY, 100, DAY)["trades"] == []

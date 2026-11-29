@@ -32,6 +32,7 @@ import { FootprintPanel } from "./FootprintPanel";
 import { closedBars as closedFp, deltaTags, fetchFootprint, hasFootprint, type DeltaTag } from "./footprint";
 import { COMPONENTS, type CompBar } from "./components";
 import { alertText, freshSignals, titleText } from "./alerts";
+import { BIG_LOTS, fetchBigTrades, visibleTrades, type BigTradesResponse } from "./bigtrades";
 import { audioReady, buyPlan, playPlan, sellPlan, unlockAudio } from "../paper/sounds";
 import { emptyBook } from "./signals";
 import { closedBars, shownBars, type LearnBar } from "./structure";
@@ -123,6 +124,9 @@ export function LearnTab({
   const [read, setRead] = useState<LearnRead | null>(null);
   const [tab, setTab] = useState<"layers" | "events" | "explain" | "notes" | "ict" | "signals" | "practice">("layers");
   const [showFp, setShowFp] = useState(false);
+  const [showBig, setShowBig] = useState(false);
+  const [bigLots, setBigLots] = useState<number>(100);
+  const [bigData, setBigData] = useState<BigTradesResponse | null>(null);
   const [alertMsg, setAlertMsg] = useState<string | null>(null);
   const [soundReady, setSoundReady] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -453,8 +457,11 @@ export function LearnTab({
       showFaint: preset === "full",
       countdown: axisCountdown(clock, TF_SECONDS[timeframe] ?? 300, replay),
       background: theme === "dark" ? "rgba(12,16,22,0.85)" : "rgba(255,255,255,0.85)",
+      bubbles: showBig && bigData && bigData.symbol === symbol
+        ? { trades: visibleTrades(bigData.trades, replay ? cursor : null), minQty: bigLots * (bigData.lot ?? 65), future: bigData.future ?? "future" }
+        : null,
     });
-  }, [clock, eventMarks, ictFocus, labelSwings, layers, notes, picked, preset, read, replay, symbol, tagToggles, theme, timeframe]);
+  }, [bigData, bigLots, clock, cursor, eventMarks, ictFocus, labelSwings, layers, notes, picked, preset, read, replay, showBig, symbol, tagToggles, theme, timeframe]);
 
   const dayKey = istClock((replay && cursor != null ? cursor : chartBars.at(-1)?.time) ?? Math.floor(Date.now() / 1000)).day;
   useEffect(() => { setReadDraft(reads[dayKey] ?? ""); }, [dayKey, reads]);
@@ -496,6 +503,25 @@ export function LearnTab({
   }, [chartBars, cursor, replay]);
 
   const liveDay = !replay && dayKey === istClock(Math.floor(Date.now() / 1000)).day;
+
+  // Big trades bubbles for the shown day (futures prints moved onto the index); live days refresh every 10 s.
+  useEffect(() => {
+    if (!showBig || !hasFootprint(symbol)) {
+      setBigData(null);
+      return;
+    }
+    let stop = false;
+    const load = () =>
+      fetchBigTrades(symbol, dayKey, bigLots)
+        .then((body) => !stop && setBigData(body))
+        .catch(() => !stop && setBigData(null));
+    void load();
+    const timer = liveDay ? window.setInterval(load, 10_000) : undefined;
+    return () => {
+      stop = true;
+      if (timer) window.clearInterval(timer);
+    };
+  }, [showBig, symbol, dayKey, bigLots, liveDay]);
 
   // Signal alert: sound + banner + flashing tab title, once per new open signal (live only).
   const stopTitle = () => {
@@ -585,6 +611,18 @@ export function LearnTab({
             if (!soundReady) void unlockAudio().then(setSoundReady);
             else setMuted((on) => !on);
           }}>{!soundReady ? "🔔 Enable sound" : muted ? "🔕 Muted" : "🔔 Sound on"}</button>
+        {hasFootprint(symbol) && (
+          <span className="bigctl">
+            <button type="button" className="ghost" aria-pressed={showBig} data-testid="learn-bigtrades-toggle" onClick={() => setShowBig((on) => !on)}
+              title="Bubbles where big aggressive futures orders traded: green buyers, red sellers">Big trades</button>
+            {showBig && (
+              <select aria-label="Big trade size" value={bigLots} onChange={(e) => setBigLots(Number(e.target.value))}>
+                {BIG_LOTS.map((n) => <option key={n} value={n}>≥ {n} lots</option>)}
+              </select>
+            )}
+            {showBig && bigData && <span className="status">{bigData.trades.length} today{bigData.note ? ` · ${bigData.note}` : ""}</span>}
+          </span>
+        )}
         {symbol === "NIFTY50" && (
           <button type="button" className="ghost" data-testid="learn-heavyweights" title="Check HDFC Bank, ICICI Bank, Reliance and Airtel now"
             onClick={() => {

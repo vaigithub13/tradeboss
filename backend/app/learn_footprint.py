@@ -20,6 +20,7 @@ row size on request. Past days are cached under `data/learn/footprint/` (untrack
 
 from __future__ import annotations
 
+import bisect
 import gzip
 import json
 import logging
@@ -41,7 +42,8 @@ OPEN = time(9, 15)
 CLOSE = time(15, 30)
 GAP_MS = 120_000  # a longer silence (reconnect) does not book the vtt jump
 IMBALANCE = 3.0
-CACHE_VERSION = 1
+CACHE_VERSION = 2
+BIG_FLOOR = 1300  # quantity: updates at least this big are kept for the Big trades bubbles
 
 UNDERLYING = {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}
 
@@ -79,6 +81,8 @@ class MinuteBook:
     bid: float | None = None
     ask: float | None = None
     side: int = 0
+    #: [ltt_ms, ltp, quantity, side] of each update of at least BIG_FLOOR
+    big: list[list[float]] = field(default_factory=list)
 
     def add(self, ltt_ms: int, ltp: float, vtt: int, bid: float | None, ask: float | None) -> None:
         """One update of the future. `bid`/`ask` are this update's best quote (used for the next)."""
@@ -94,6 +98,8 @@ class MinuteBook:
             minute = (ltt_ms // 60_000) * 60
             row = self.cells.setdefault(minute, {}).setdefault(_px(ltp), [0, 0])
             row[0 if side < 0 else 1] += traded
+            if traded >= BIG_FLOOR:
+                self.big.append([ltt_ms, ltp, traded, side])
             bar = self.ohlc.get(minute)
             if bar is None:
                 self.ohlc[minute] = [ltp, ltp, ltp, ltp]
@@ -114,6 +120,7 @@ class MinuteBook:
             "v": CACHE_VERSION,
             "cells": {str(m): {str(p): v for p, v in rows.items()} for m, rows in self.cells.items()},
             "ohlc": {str(m): v for m, v in self.ohlc.items()},
+            "big": self.big,
         }
 
     @classmethod
@@ -121,6 +128,7 @@ class MinuteBook:
         book = cls()
         book.cells = {int(m): {int(p): list(v) for p, v in rows.items()} for m, rows in body["cells"].items()}
         book.ohlc = {int(m): list(v) for m, v in body["ohlc"].items()}
+        book.big = [list(v) for v in body.get("big", [])]
         return book
 
 
@@ -359,4 +367,54 @@ class FootprintService:
         bars = group(book, tf_min, row)
         note = None if bars else "The recording has no traded updates of the future for that day."
         return {**base, "key": key, "future": name, "lot": lot, "bars": bars, "note": note}
+
+    def big_trades(
+        self,
+        symbol: str,
+        day: date,
+        min_lots: float,
+        today: date,
+        index_closes: dict[int, float] | None = None,
+    ) -> dict[str, Any]:
+        """Updates of the future of at least `min_lots` lots, with the side of the aggressor. `index_closes`
+        (minute start -> index close) moves each price onto the index chart: price - (future - index) of
+        that minute (or the last minute before it with both)."""
+        base: dict[str, Any] = {"symbol": symbol, "day": day.isoformat(), "minLots": min_lots, "trades": []}
+        underlying = UNDERLYING.get(symbol)
+        if underlying is None:
+            return {**base, "note": f"No futures for {symbol}."}
+        found = future_key(self.instruments_dir, day, underlying)
+        if found is None:
+            return {**base, "note": "No instrument list for that day."}
+        key, name, lot = found
+        book = self.book(day, key, today)
+        if book is None:
+            return {**base, "future": name, "lot": lot, "note": "No feed recording for that day."}
+        basis: dict[int, float] = {}
+        if index_closes:
+            for minute, bar in book.ohlc.items():
+                close = index_closes.get(minute)
+                if close is not None:
+                    basis[minute] = bar[3] - close
+        known = sorted(basis)
+        trades = []
+        for ltt_ms, price, qty, side in book.big:
+            if qty < min_lots * lot:
+                continue
+            minute = (int(ltt_ms) // 60_000) * 60
+            shift = None
+            if known:
+                at = bisect.bisect_right(known, minute) - 1
+                shift = basis[known[at]] if at >= 0 else basis[known[0]]
+            trades.append(
+                {
+                    "t": int(ltt_ms) // 1000,
+                    "p": round(price - shift, 2) if shift is not None else price,
+                    "fp": price,
+                    "q": int(qty),
+                    "lots": round(qty / lot, 1),
+                    "side": "buy" if side > 0 else "sell",
+                }
+            )
+        return {**base, "future": name, "lot": lot, "mapped": bool(known), "trades": trades}
 

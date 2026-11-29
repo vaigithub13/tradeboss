@@ -266,6 +266,12 @@ export const EXPLAIN_CARDS: Record<string, ExplainCard> = {
     why: "Buys are studied in discount and sells in premium.",
     next: "In an up leg, wait for price under the line before reading a long.",
   },
+  bigtrade: {
+    title: "Big trade",
+    what: "One update of the near-month future in which at least the chosen number of lots traded. Green: a buyer lifted the ask. Red: a seller hit the bid. Bigger bubble = more quantity. Upstox sends about one update a second, so a bubble can hold several orders from that second.",
+    why: "Large aggressive orders show where bigger players act. Red bubbles at a low that does not break lower (sellers absorbed), then green ones, often mark a turn; bubbles that push through a level confirm the break.",
+    next: "Do not trade a bubble alone. Read it with the level, the sweep and the 5m close, then compare with the footprint Δ.",
+  },
   premium: {
     title: "Premium",
     what: "Prices above the 50% line of the current leg.",
