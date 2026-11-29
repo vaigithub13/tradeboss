@@ -31,6 +31,8 @@ import { SignalsPanel } from "./SignalsPanel";
 import { FootprintPanel } from "./FootprintPanel";
 import { closedBars as closedFp, deltaTags, fetchFootprint, hasFootprint, type DeltaTag } from "./footprint";
 import { COMPONENTS, type CompBar } from "./components";
+import { alertText, freshSignals, titleText } from "./alerts";
+import { audioReady, buyPlan, playPlan, sellPlan, unlockAudio } from "../paper/sounds";
 import { emptyBook } from "./signals";
 import { closedBars, shownBars, type LearnBar } from "./structure";
 import type { StudyLayers, StudyNote } from "./study";
@@ -121,6 +123,11 @@ export function LearnTab({
   const [read, setRead] = useState<LearnRead | null>(null);
   const [tab, setTab] = useState<"layers" | "events" | "explain" | "notes" | "ict" | "signals" | "practice">("layers");
   const [showFp, setShowFp] = useState(false);
+  const [alertMsg, setAlertMsg] = useState<string | null>(null);
+  const [soundReady, setSoundReady] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const seenAlerts = useRef<Set<string>>(new Set());
+  const titleTimer = useRef<number | null>(null);
   const [fpTags, setFpTags] = useState<Record<string, DeltaTag>>({});
   const [compBars, setCompBars] = useState<Record<string, CompBar[]> | null>(null);
   const [compTick, setCompTick] = useState(0);
@@ -489,6 +496,28 @@ export function LearnTab({
   }, [chartBars, cursor, replay]);
 
   const liveDay = !replay && dayKey === istClock(Math.floor(Date.now() / 1000)).day;
+
+  // Signal alert: sound + banner + flashing tab title, once per new open signal (live only).
+  const stopTitle = () => {
+    if (titleTimer.current != null) window.clearInterval(titleTimer.current);
+    titleTimer.current = null;
+    document.title = "TradeBoss";
+  };
+  useEffect(() => {
+    const list = read?.signals.signals ?? [];
+    const fresh = freshSignals(list, seenAlerts.current, Math.floor(Date.now() / 1000), replay);
+    if (fresh.length === 0) return;
+    for (const signal of fresh) seenAlerts.current.add(signal.id);
+    const last = fresh[fresh.length - 1]!;
+    setAlertMsg(fresh.map(alertText).join("\n"));
+    if (!muted && audioReady()) for (const signal of fresh) playPlan(signal.side === "buy" ? buyPlan() : sellPlan(), 0.9);
+    if (titleTimer.current != null) window.clearInterval(titleTimer.current);
+    let k = 0;
+    titleTimer.current = window.setInterval(() => {
+      document.title = k++ % 2 ? titleText(last) : "TradeBoss · Learn";
+    }, 800);
+  }, [read, replay, muted]);
+  useEffect(() => () => stopTitle(), []);
   const daySignals = useMemo(
     () => (read?.signals.signals ?? []).filter((signal) => istClock(signal.time).day === dayKey),
     [read, dayKey],
@@ -512,7 +541,13 @@ export function LearnTab({
   }, [symbol, dayKey, showFp, tab, replay, cursor, daySignals, liveDay]);
 
   return (
-    <div className={`learn${theme === "dark" ? " learn-dark" : ""}`} data-testid="learn-pane">
+    <div
+      className={`learn${theme === "dark" ? " learn-dark" : ""}`}
+      data-testid="learn-pane"
+      onPointerDown={() => {
+        if (!audioReady()) void unlockAudio().then(setSoundReady);
+      }}
+    >
       <header>
         <span className="brand">TradeBoss <em>Learn</em></span>
         <div className="sym seg">
@@ -544,6 +579,12 @@ export function LearnTab({
         }}>Replay</button>
         <button type="button" className="ghost" aria-pressed={showFp} data-testid="learn-footprint-toggle" onClick={() => setShowFp((on) => !on)}
           title="Estimated bid × ask volume per price from the near-month future">Footprint</button>
+        <button type="button" className="ghost" data-testid="learn-sound" aria-pressed={soundReady && !muted}
+          title={soundReady ? "A chime plays when a new signal opens" : "Browsers allow sound only after a click: click here once"}
+          onClick={() => {
+            if (!soundReady) void unlockAudio().then(setSoundReady);
+            else setMuted((on) => !on);
+          }}>{!soundReady ? "🔔 Enable sound" : muted ? "🔕 Muted" : "🔔 Sound on"}</button>
         {symbol === "NIFTY50" && (
           <button type="button" className="ghost" data-testid="learn-heavyweights" title="Check HDFC Bank, ICICI Bank, Reliance and Airtel now"
             onClick={() => {
@@ -596,6 +637,12 @@ export function LearnTab({
           {countdownLine(clock, timeframe, TF_SECONDS[timeframe] ?? 300, replay, symbol)}
         </p>
       </header>
+      {alertMsg && (
+        <div className="sigalert" data-testid="learn-signal-alert" role="alert">
+          <span>{alertMsg}</span>
+          <button type="button" onClick={() => { setAlertMsg(null); stopTitle(); }}>OK</button>
+        </div>
+      )}
       <div className={`banner${warn ? " warn" : ""}`} data-testid="learn-banner">{banner}</div>
       {replay && cursor != null && (
         <div className="replaybar">

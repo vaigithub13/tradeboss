@@ -2671,3 +2671,7 @@ CMP signal (`cmpSignals` in `signals.ts`): with a direction, Nifty's own 5m pric
 UI: a Heavyweights button in the Learn header (NIFTY) opens the Signals tab, whose Heavyweights card shows each stock's four points, its read, the verdict and divergence warnings (Nifty prints a new day high/low after 09:30 that at most one heavyweight confirmed within three candles). The stocks' candles are fetched again at each new 5m candle; live they come from the overlay the Stock Scanner's live subscribe feeds.
 
 History rewritten 2022-01-01 – 2026-11-27 with the same engine; every other setup's numbers are unchanged. NIFTY CMP: 758 signals, 34.2% win, avg +0.03R (−0.10R after ₹110); CMP★ 147, 38.0%, +0.13R (+0.01R); CMP· 611, 33.2%, +0.01R. Nov 2025 – Nov 2026 alone: 136 signals, 42.5%, +0.28R (+0.16R); CMP★ 29, 51.7%, +0.55R. Tests: `components.test.ts` (8), two in `test_learn_signals.py`.
+
+## 29 Nov 2026 — Learn signal alert with sound
+
+Learn tab only, watch-only. When a new open signal appears on a live chart (closed less than 15 minutes ago, not seen before; never in replay), the Learn tab plays the Paper buy or sell chime, shows a yellow banner with side, setup, entry, SL (points), TP and time, and flashes the tab title until OK is pressed. Browsers allow sound only after a click: the first click anywhere in the Learn tab (or the "🔔 Enable sound" button) turns it on; the same button mutes. `learn/alerts.ts` with `alerts.test.ts` (3).
