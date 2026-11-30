@@ -40,6 +40,37 @@ export function subscribeLearnBars(fn: (msg: BarMessage) => void): () => void {
   };
 }
 
+/**
+ * Learn's own live connection. The server keeps one view per symbol on a connection, so Learn on
+ * NIFTY 5m next to the Chart tab on NIFTY 15m would get no 5m bars on the shared socket. Bars from
+ * this socket go only to the Learn listeners. Returns a stop function.
+ */
+export function startLearnLive(view: LiveView, makeSocket: (url: string) => SocketLike = (url) => new WebSocket(url) as unknown as SocketLike): () => void {
+  const learn = new LiveClient(
+    {
+      url: liveUrl(window.location),
+      makeSocket,
+      timers: {
+        setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+        clearTimeout: (id) => window.clearTimeout(id as number),
+        now: () => Date.now(),
+      },
+    },
+    {
+      onLink: () => {},
+      onStatus: () => {},
+      onBar: (msg) => {
+        for (const fn of learnBarListeners) fn(msg);
+      },
+      onReload: () => {},
+      onError: (message) => console.error("[learn live]", message),
+    },
+  );
+  learn.setViews([view]);
+  learn.start();
+  return () => learn.stop();
+}
+
 /** Fold one `bar` message into the matching chart and indicator stores (candles first). */
 export function applyBar(msg: BarMessage): void {
   useLiveStore.setState({ lastBarAt: Date.now() });

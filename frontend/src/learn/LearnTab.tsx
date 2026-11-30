@@ -10,7 +10,7 @@ import {
 
 import { fetchCandles, type Candle, type Timeframe } from "../api/client";
 import type { LiveView } from "../live/protocol";
-import { subscribeLearnBars, useLiveStore } from "../store/liveStore";
+import { startLearnLive, subscribeLearnBars, useLiveStore } from "../store/liveStore";
 import { axisCountdown, countdownLine } from "./countdown";
 import { sessionMarkdown } from "./exportSession";
 import { IctPanel } from "./IctPanel";
@@ -326,11 +326,13 @@ export function LearnTab({
     });
   }, [bars, replay, symbol, timeframe]);
 
+  // Learn has its own live socket (the shared one keeps one view per symbol, so NIFTY 5m here and
+  // NIFTY 15m on the Chart tab would starve this tab). Nothing is added to the shared socket.
   useEffect(() => {
-    if (!replay) onLiveView?.({ symbol, timeframe, sessions: ["normal"], indicators: [] });
-    else onLiveView?.(null);
-    return () => onLiveView?.(null);
-  }, [onLiveView, replay, symbol, timeframe]);
+    onLiveView?.(null);
+    if (bars || replay) return;
+    return startLearnLive({ symbol, timeframe, sessions: ["normal"], indicators: [] });
+  }, [bars, onLiveView, replay, symbol, timeframe]);
 
   useEffect(() => {
     if (timeframe === "5m" || bars) return;
