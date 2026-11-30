@@ -118,3 +118,13 @@ describe("Learn study", () => {
     expect(closedBars(next, null).some((item) => item.time === forming.time)).toBe(false);
   });
 });
+
+describe("pushLiveBar with the two-candle bar message", () => {
+  it("redraws only the newest candles and still keeps the older one's final values", () => {
+    const redrawn: number[] = [];
+    const current = [{ time: 100, close: 1 }, { time: 400, close: 2 }];
+    const next = pushLiveBar(current, [{ time: 100, close: 1.5 }, { time: 400, close: 3 }], (bar) => redrawn.push(bar.time), (bar) => bar.time);
+    expect(redrawn).toEqual([400]);
+    expect(next).toEqual([{ time: 100, close: 1.5 }, { time: 400, close: 3 }]);
+  });
+});

@@ -314,6 +314,8 @@ export function LearnTab({
       const incoming = msg.candles.map(toBar);
       const series = seriesRef.current;
       const next = pushLiveBar(candlesRef.current, incoming, (bar) => {
+        const lastShown = series?.data().at(-1)?.time as number | undefined;
+        if (lastShown != null && bar.time < lastShown) return;
         series?.update({
           time: bar.time as UTCTimestamp,
           open: bar.open ?? bar.close,
