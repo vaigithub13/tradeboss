@@ -29,6 +29,7 @@ from app.paper.real import (
     real_totals,
 )
 from app.paper.store import load_day, weekly_summary
+from app.upstox.instruments import current_index
 from app.paper.trades import trade_rows
 
 router = APIRouter(prefix="/api/paper")
@@ -318,6 +319,7 @@ class AssistSettingsBody(BaseModel):
     day_loss: float = 4000
     account_pause: float = 12000
     start_balance: float | None = None
+    lock_1r_at_2r: bool = True
 
 
 class AssistTakenBody(BaseModel):
@@ -368,7 +370,50 @@ class AssistCloseBody(BaseModel):
 def _assist_state(request: Request) -> dict[str, Any]:
     body = _assist_store(request).state(today=_today_iso(request))
     body["trails"] = _live_trails(request)
+    _sync_assist_keys(request, body["open"])
     return body
+
+
+def _sync_assist_keys(request: Request, open_records: list[dict[str, Any]]) -> None:
+    """Keep each open real trade's contract on the feed, so its LTP still moves after paper has exited."""
+    svc = getattr(request.app.state, "live", None)
+    if svc is None or not getattr(svc, "enabled", False) or not hasattr(svc, "set_assist_keys"):
+        return
+    keys = {key for key in (contract_key(svc, rec.get("contract")) for rec in open_records) if key}
+    svc.set_assist_keys(keys)
+
+
+def contract_key(svc: Any, contract: Any) -> str | None:
+    """Instrument key of a contract symbol (`NIFTY 25700 CE 01 DEC 26`) from the instrument master."""
+    if not isinstance(contract, str) or not contract:
+        return None
+    index = current_index(svc.cfg.instruments_dir)
+    if index is None:
+        return None
+    cache_key = (id(index), contract)
+    if cache_key not in _CONTRACT_KEYS:
+        if len(_CONTRACT_KEYS) > 256:
+            _CONTRACT_KEYS.clear()
+        _CONTRACT_KEYS[cache_key] = next((str(i.key) for i in index.instruments if i.symbol == contract), None)
+    return _CONTRACT_KEYS[cache_key]
+
+
+_CONTRACT_KEYS: dict[tuple[int, str], str | None] = {}
+
+
+def premium_view(svc: Any, contract: str) -> dict[str, Any]:
+    """Today's 1m premium bars and the last traded price of one contract, from the live engine. Read only."""
+    key = contract_key(svc, contract)
+    if key is None:
+        return {"symbol": contract, "key": None, "ltp": None, "bars": []}
+    with svc._elock:  # engine state is read under the lock (app/live/service.py)
+        raw = list(svc.engine.bars(key, include_withheld=True))
+    bars = [
+        {"time": b.time_s, "open": b.open, "high": b.high, "low": b.low, "close": b.close}
+        for b in raw
+    ]
+    ltp = bars[-1]["close"] if bars else None
+    return {"symbol": contract, "key": key, "ltp": ltp, "bars": bars}
 
 
 def _live_trails(request: Request) -> list[dict[str, Any]]:
@@ -425,6 +470,15 @@ def _close_chart(request: Request, key: str, exit_time: int) -> dict[str, Any] |
     if session is None:
         return None
     return chart_for_close(record, list(session.shown), int(exit_time))
+
+
+@router.get("/premium")
+async def option_premium(request: Request, symbol: str = Query(..., min_length=3)) -> dict[str, Any]:
+    """1m premium bars and LTP of one option contract (the live-trade panel). No order, nothing written."""
+    svc = getattr(request.app.state, "live", None)
+    if svc is None or not getattr(svc, "enabled", False):
+        return {"symbol": symbol, "key": None, "ltp": None, "bars": []}
+    return premium_view(svc, symbol)
 
 
 @router.get("/assist")
@@ -502,6 +556,7 @@ class AssistTrailBody(BaseModel):
     real_stop: float
     moved_at: int
     updated_at: int
+    kind: str | None = None
 
 
 class PracticeBarsBody(BaseModel):

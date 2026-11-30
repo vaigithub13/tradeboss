@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchAssist,
   fetchAssistTicket,
+  fetchPremium,
   postAssistClosed,
   postAssistPractice,
   postAssistPracticeRead,
@@ -14,6 +15,7 @@ import {
   type PaperStatus,
 } from "../api/paper";
 import { useChartStore } from "../store/chartStore";
+import { useLiveTradeStore } from "../store/liveTradeStore";
 import { usePaperStore } from "../store/paperStore";
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from "./real";
 import { formatRupees } from "./present";
@@ -43,6 +45,26 @@ import {
   type TrailNotice,
 } from "./assist";
 import { AssistChart } from "./AssistChart";
+import { paperPosition } from "./LiveTradePanel";
+import {
+  bannerParts,
+  isRealBannerSlot,
+  bannerText,
+  LOCK_KIND,
+  liveTitle,
+  loadPeaks,
+  lockDue,
+  lockStop,
+  peakSince,
+  realOpenTrades,
+  savePeaks,
+  slAlert,
+  slState,
+  type SlState,
+} from "./liveTrade";
+import type { AssistRecord } from "./assist";
+
+const PREMIUM_POLL_MS = 2_000;
 
 function asAssist(slot: PaperStatus): AssistSlot {
   return slot as unknown as AssistSlot;
@@ -55,6 +77,37 @@ function notify(title: string, body: string): void {
   } catch {
     // the sound still plays when the browser blocks notifications
   }
+}
+
+/** Sticky on every tab while a real trade (slot 5 or 7) is open. Clears only after "Closed at" is logged. */
+export function LiveTradeBanner({ trades, ltps, nowS, onOpen }: {
+  trades: readonly AssistRecord[];
+  ltps: Readonly<Record<string, number | null>>;
+  nowS: number;
+  onOpen?: () => void;
+}) {
+  if (trades.length === 0) return null;
+  return (
+    <div className="sticky top-0 z-30 flex flex-col" data-testid="live-trade-banner">
+      {trades.map((rec) => {
+        const parts = bannerParts(rec, rec.contract ? ltps[rec.contract] ?? null : null, nowS);
+        const tone = parts.r == null ? "bg-sky-700" : parts.r >= 0 ? "bg-emerald-700" : "bg-red-700";
+        return (
+          <button
+            key={rec.key}
+            type="button"
+            className={`w-full px-3 py-1 text-left text-xs font-semibold tabular-nums text-white ${tone}`}
+            style={{ color: "#ffffff" }}
+            data-testid={`live-trade-banner-${rec.slot}`}
+            title="Open the Live trade panel"
+            onClick={onOpen}
+          >
+            {bannerText(parts)}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 export function AssistBanner({ guard, enabled, onToggleSettings, onStory, onPractice }: {
@@ -199,11 +252,13 @@ export function AssistExitDialog({
   busy,
   error,
   onClose,
+  onDismiss,
 }: {
   event: AssistEvent;
   busy: boolean;
   error: string | null;
   onClose: (price: number, time: number) => void;
+  onDismiss?: () => void;
 }) {
   const [price, setPrice] = useState(event.exitPrice != null ? String(event.exitPrice) : "");
   const [when, setWhen] = useState(toDatetimeLocalValue(event.exitAtMs ? Math.trunc(event.exitAtMs / 1000) : Math.floor(Date.now() / 1000)));
@@ -211,9 +266,15 @@ export function AssistExitDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Exit ticket" data-testid="assist-exit">
       <div className="w-full max-w-md rounded border border-amber-400/40 bg-[#0c1218] p-3 text-sm text-white">
-        <h2 className="text-base font-semibold text-amber-200">{event.slot === "7" ? "SENSEX" : "NIFTY"} slot {event.slot} exited · {event.reason ?? "exit"}</h2>
+        {event.fromAssist ? (
+          <h2 className="text-base font-semibold text-red-200" data-testid="assist-sl-hit">SL hit? Confirm exit</h2>
+        ) : (
+          <h2 className="text-base font-semibold text-amber-200">{event.slot === "7" ? "SENSEX" : "NIFTY"} slot {event.slot} exited · {event.reason ?? "exit"}</h2>
+        )}
         <p className="mt-1">{event.contract}</p>
-        <p className="mt-2">Check your real position. Paper sold at {fmt(event.exitPrice)}.</p>
+        {event.fromAssist
+          ? <p className="mt-2">LTP {fmt(event.exitPrice)} is at or under your SL {fmt(event.stop)}. Check your real position.</p>
+          : <p className="mt-2">Check your real position. Paper sold at {fmt(event.exitPrice)}.</p>}
         {error && <p className="mt-2 text-red-300">{error}</p>}
         <label className="mt-3 flex items-center gap-2">Closed at
           <input className="w-28 rounded border border-white/15 bg-transparent px-1 py-0.5 tabular-nums" aria-label="Exit price" value={price} onChange={(e) => setPrice(e.target.value)} />
@@ -234,6 +295,11 @@ export function AssistExitDialog({
         >
           Closed at
         </button>
+        {onDismiss && (
+          <button type="button" className="ml-2 mt-3 rounded border border-white/20 px-3 py-1" data-testid="assist-sl-not-yet" onClick={onDismiss}>
+            Not yet
+          </button>
+        )}
       </div>
     </div>
   );
@@ -274,8 +340,16 @@ export function AssistTrailDialog({
   );
 }
 
-export function AssistHost() {
+export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void } = {}) {
   const status = usePaperStore((s) => s.status);
+  const real = useLiveTradeStore((s) => s.real);
+  const feeds = useLiveTradeStore((s) => s.feeds);
+  const peaks = useLiveTradeStore((s) => s.peaks);
+  const [nowS, setNowS] = useState(() => Math.floor(Date.now() / 1000));
+  const slMemo = useRef<Record<string, SlState>>({});
+  const lockShown = useRef<Set<string>>(new Set());
+  const titleSet = useRef(false);
+  const peaksLoaded = useRef(false);
   const [state, setState] = useState<AssistState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [entry, setEntry] = useState<{ event: AssistEvent; ticket: AssistTicket | null } | null>(null);
@@ -294,8 +368,12 @@ export function AssistHost() {
   const storyDay = useRef<string | null>(null);
   const trailSeen = useRef<string | null>(null);
   const entryQueue = useRef<AssistEvent[]>([]);
+  const trailRef = useRef(trail);
+  const exitRef = useRef(exitEv);
   stateRef.current = state;
   entryRef.current = entry;
+  trailRef.current = trail;
+  exitRef.current = exitEv;
 
   const reload = useCallback(async () => {
     try {
@@ -346,15 +424,136 @@ export function AssistHost() {
   }, [status, state]);
 
   useEffect(() => {
-    const next = state?.trails?.[0];
-    if (!next) return;
-    const id = `${next.key}|${next.paper_stop}`;
+    const raw = state?.trails?.[0];
+    if (!raw) return;
+    if (trailRef.current?.kind === LOCK_KIND) return; // the +1R lock first; this shows after it is confirmed
+    const id = `${raw.key}|${raw.paper_stop}`;
     if (trailSeen.current === id) return;
     trailSeen.current = id;
+    const held = state?.open.find((row) => row.key === raw.key)?.stop;
+    const next = held != null && held > raw.real_stop + 1e-9
+      ? { ...raw, real_stop: held, text: `Keep SL at ₹${held.toFixed(2)} (+1R locked; the trail is at ₹${raw.real_stop.toFixed(2)})` }
+      : raw;
     playAssistSound("entry");
     notify(`${next.market} slot ${next.slot}`, next.text);
     setTrail(next);
+  }, [state, trail]);
+
+  // ---- live-trade visibility (REAL slots 5 and 7 only; paper slot 4 never alerts) ----
+  useEffect(() => {
+    if (!state) return;
+    const open = realOpenTrades(state.open);
+    const closedToday = state.records.filter(
+      (row) => row.kind === "taken" && row.day === state.today && row.exit_time != null && isRealBannerSlot(row.slot),
+    );
+    useLiveTradeStore.getState().setReal(open, closedToday);
+    useLiveTradeStore.getState().setLockOn(state.settings.lock_1r_at_2r ?? true);
   }, [state]);
+
+  const paper = paperPosition(status?.slots);
+  const symbols = [...new Set([...real.map((rec) => rec.contract ?? ""), paper?.symbol ?? ""].filter(Boolean))];
+  const symbolKey = symbols.join("|");
+  useEffect(() => {
+    if (!symbolKey) return;
+    const wanted = symbolKey.split("|");
+    let stopped = false;
+    const poll = () => {
+      for (const symbol of wanted) {
+        void fetchPremium(symbol)
+          .then((view) => {
+            if (!stopped) useLiveTradeStore.getState().setFeed(symbol, { ltp: view.ltp, bars: view.bars, at: Date.now() });
+          })
+          .catch(() => undefined); // the banner keeps the last LTP
+      }
+    };
+    poll();
+    const id = window.setInterval(poll, PREMIUM_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [symbolKey]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowS(Math.floor(Date.now() / 1000)), 5_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const store = useLiveTradeStore.getState();
+    const before = peaksLoaded.current ? store.peaks : loadPeaks();
+    peaksLoaded.current = true;
+    const next: Record<string, number> = {};
+    for (const rec of real) {
+      const feed = rec.contract ? feeds[rec.contract] : undefined;
+      const best = peakSince(feed?.bars ?? [], rec.entry_time ?? rec.fill_time, feed?.ltp ?? null, before[rec.key] ?? null);
+      if (best != null) next[rec.key] = best;
+    }
+    const same = Object.keys(next).length === Object.keys(store.peaks).length
+      && Object.entries(next).every(([key, value]) => store.peaks[key] === value);
+    if (!same) {
+      store.setPeaks(next);
+      savePeaks(next);
+    }
+  }, [real, feeds]);
+
+  useEffect(() => {
+    for (const rec of real) {
+      const ltp = rec.contract ? feeds[rec.contract]?.ltp ?? null : null;
+      const entryPrice = rec.fill_price ?? 0;
+      if (ltp == null || rec.stop == null || !(entryPrice > 0)) continue;
+      const next = slState(ltp, rec.stop, entryPrice);
+      const alert = slAlert(slMemo.current[rec.key], next);
+      slMemo.current[rec.key] = next;
+      if (alert === "near") {
+        playAssistSound("exit");
+        notify("SL near", `${rec.contract} LTP ${ltp.toFixed(2)} · SL ${rec.stop.toFixed(2)}`);
+      } else if (alert === "crossed") {
+        playAssistSound("exit");
+        notify("SL hit? Confirm exit", `${rec.contract} LTP ${ltp.toFixed(2)} ≤ SL ${rec.stop.toFixed(2)}`);
+        if (!exitRef.current) {
+          setExitEv({
+            kind: "exit", slot: rec.slot, day: rec.day, contract: rec.contract ?? "", reason: "stop",
+            exitPrice: ltp, entryAtMs: rec.fill_time * 1000, exitAtMs: Date.now(), fromAssist: true, stop: rec.stop,
+          });
+        }
+      }
+    }
+  }, [real, feeds]);
+
+  const lockOn = state?.settings.lock_1r_at_2r ?? true;
+  useEffect(() => {
+    if (trail) return;
+    for (const rec of real) {
+      const entryPrice = rec.fill_price ?? 0;
+      const peak = peaks[rec.key];
+      if (!rec.trailing || peak == null || rec.stop == null || lockShown.current.has(rec.key)) continue;
+      if (!lockDue(lockOn, entryPrice, peak, rec.stop)) continue;
+      lockShown.current.add(rec.key);
+      const target = lockStop(entryPrice);
+      const notice: TrailNotice = {
+        key: rec.key, slot: rec.slot, market: rec.market ?? (rec.slot === "7" ? "SENSEX" : "NIFTY"), contract: rec.contract ?? null,
+        paper_stop: 0, real_stop: target, moved_at: Math.floor(Date.now() / 1000),
+        text: `Move SL to ₹${target.toFixed(2)} (lock +1R)`, kind: LOCK_KIND,
+      };
+      playAssistSound("entry");
+      notify(`${notice.market} slot ${notice.slot}`, notice.text);
+      setTrail(notice);
+      return;
+    }
+  }, [real, peaks, lockOn, trail]);
+
+  useEffect(() => {
+    const first = real[0];
+    if (first) {
+      const ltp = first.contract ? feeds[first.contract]?.ltp ?? null : null;
+      document.title = liveTitle(bannerParts(first, ltp, nowS).r);
+      titleSet.current = true;
+    } else if (titleSet.current) {
+      document.title = "TradeBoss";
+      titleSet.current = false;
+    }
+  }, [real, feeds, nowS]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -364,7 +563,8 @@ export function AssistHost() {
       if (reminderDue(minute, open, reminderDay.current === today)) {
         reminderDay.current = today;
         setReminder(true);
-        notify("15:10 reminder", "An open real trade is still on. Check the position.");
+        playAssistSound("exit");
+        notify("15:10 reminder", "An open real trade is still on. Square off before 15:15.");
       }
       const hasStory = (stateRef.current?.running.length ?? 0) > 0;
       if (storyDue(minute) && hasStory && storyDay.current !== today) {
@@ -391,6 +591,10 @@ export function AssistHost() {
         trailing: Boolean(ticket.trailing),
         stop_frac: ticket.stop_frac, target_frac: ticket.trailing ? null : ticket.target_frac,
       });
+      if (realOpenTrades([{ key: ticket.key, kind: "taken", slot: ticket.slot, day: ticket.day, fill_time: ticket.fill_time, fill_price: fillPrice }]).length > 0) {
+        playAssistSound("entry");
+        notify("LIVE TRADE opened", `${ticket.contract ?? ""} · entry ${fillPrice.toFixed(2)}`);
+      }
       showNextEntry();
       if (queuedExit) {
         setExitEv(queuedExit);
@@ -439,10 +643,10 @@ export function AssistHost() {
         key: paperKey(exitEv.slot, day, exitEv.entryAtMs),
         exit_price: price,
         exit_time: time,
-        paper_exit_price: exitEv.exitPrice,
-        paper_exit_time: exitEv.exitAtMs != null ? Math.trunc(exitEv.exitAtMs / 1000) : null,
-        paper_exit_reason: exitEv.reason,
-        paper_net: exitEv.net,
+        paper_exit_price: exitEv.fromAssist ? null : exitEv.exitPrice,
+        paper_exit_time: exitEv.fromAssist || exitEv.exitAtMs == null ? null : Math.trunc(exitEv.exitAtMs / 1000),
+        paper_exit_reason: exitEv.fromAssist ? null : exitEv.reason,
+        paper_net: exitEv.fromAssist ? null : exitEv.net,
       });
       setExitEv(null);
       await reload();
@@ -473,6 +677,7 @@ export function AssistHost() {
       await postAssistTrail({
         key: trail.key, paper_stop: trail.paper_stop, real_stop: trail.real_stop,
         moved_at: trail.moved_at, updated_at: Math.floor(Date.now() / 1000),
+        ...(trail.kind ? { kind: trail.kind } : {}),
       });
       setTrail(null);
       await reload();
@@ -483,8 +688,19 @@ export function AssistHost() {
     }
   }
 
+  const ltps: Record<string, number | null> = {};
+  for (const [symbol, feed] of Object.entries(feeds)) ltps[symbol] = feed.ltp;
   return (
     <>
+      <LiveTradeBanner
+        trades={real}
+        ltps={ltps}
+        nowS={nowS}
+        onOpen={() => {
+          useLiveTradeStore.getState().setPanelOpen(true);
+          onOpenLiveTrade?.();
+        }}
+      />
       <AssistBanner
         guard={state?.guard ?? null}
         enabled={state?.settings.enabled ?? false}
@@ -503,7 +719,13 @@ export function AssistHost() {
         <AssistEntryDialog event={entry.event} ticket={entry.ticket} busy={busy} error={error} onTook={(p, t, sl, tp) => void took(p, t, sl, tp)} onSkip={(reason) => void skipped(reason)} />
       )}
       {exitEv && (
-        <AssistExitDialog event={exitEv} busy={busy} error={error} onClose={(price, time) => void closed(price, time)} />
+        <AssistExitDialog
+          event={exitEv}
+          busy={busy}
+          error={error}
+          onClose={(price, time) => void closed(price, time)}
+          onDismiss={exitEv.fromAssist ? () => setExitEv(null) : undefined}
+        />
       )}
       {trail && (
         <AssistTrailDialog notice={trail} busy={busy} error={error} onUpdated={() => void updatedTrail()} />
@@ -512,7 +734,7 @@ export function AssistHost() {
         <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/60 p-4" role="dialog" aria-label="Square-off reminder" data-testid="assist-reminder">
           <div className="w-full max-w-md rounded border border-red-400/40 bg-[#0c1218] p-3 text-sm text-white">
             <h2 className="font-semibold text-red-200">15:10 — open real trade</h2>
-            <p className="mt-2">Check the position before the close. This does not exit it.</p>
+            <p className="mt-2">Square off before 15:15. This does not exit it.</p>
             <button type="button" className="mt-3 rounded border border-white/20 px-3 py-1" onClick={() => setReminder(false)}>Noted</button>
           </div>
         </div>
@@ -549,6 +771,10 @@ function AssistSettingsForm({ settings, onClose, onSaved }: {
       <label className="flex items-center gap-1">
         <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
         On
+      </label>
+      <label className="flex items-center gap-1" title="Assist side only. Paper slot 5 is unchanged.">
+        <input type="checkbox" aria-label="Lock +1R when +2R reached" checked={draft.lock_1r_at_2r ?? true} onChange={(e) => setDraft({ ...draft, lock_1r_at_2r: e.target.checked })} />
+        Lock +1R when +2R reached
       </label>
       <label>Slots <input className="w-16 rounded border border-white/15 bg-transparent px-1" aria-label="Slots" value={(draft.slots ?? [draft.slot]).join(",")} onChange={(e) => {
         const slots = e.target.value.split(",").map((item) => item.trim()).filter(Boolean);

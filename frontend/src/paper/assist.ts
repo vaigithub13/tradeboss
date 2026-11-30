@@ -73,6 +73,8 @@ export interface AssistSettings {
   day_loss: number;
   account_pause: number;
   start_balance: number | null;
+  /** raise a "Move SL to +1R" popup when the peak reaches +2R (assist side only) */
+  lock_1r_at_2r?: boolean;
 }
 
 export interface Guard {
@@ -110,7 +112,11 @@ export interface AssistRecord {
   tp_set?: boolean;
   trailing?: boolean;
   trail_seen?: { paper_stop: number; moved_at: number }[];
-  trails?: { paper_stop: number; moved_at: number; updated_at?: number | null }[];
+  trails?: { paper_stop: number; real_stop?: number; moved_at: number; updated_at?: number | null; kind?: string }[];
+  units?: number;
+  lots?: number;
+  lot_size?: number;
+  market?: string;
   paper_fill?: number | null;
   paper_exit_time?: number | null;
   paper_exit_price?: number | null;
@@ -162,6 +168,8 @@ export interface TrailNotice {
   real_stop: number;
   moved_at: number;
   text: string;
+  /** "lock_1r" for the assist-side +1R lock (journal kind) */
+  kind?: string;
 }
 
 export interface AssistState {
@@ -231,6 +239,10 @@ export interface AssistEvent {
   entryAtMs?: number;
   exitAtMs?: number;
   net?: number;
+  /** raised by the assist from the live LTP (SL crossed), not by a paper exit */
+  fromAssist?: boolean;
+  /** the real stop at that moment (SL-hit dialog) */
+  stop?: number | null;
 }
 
 const EXIT_LABELS: Record<string, string> = {

@@ -27,6 +27,9 @@ import { paperMarkers, type PaperSignal } from "./paper/present";
 import { PAPER_TAB_KEY, readJson, writeJson } from "./paper/storage";
 import { usePaperStore } from "./store/paperStore";
 import { AssistHost } from "./paper/AssistHost";
+import { LiveTradePanel } from "./paper/LiveTradePanel";
+import { realSpotMarks } from "./paper/liveTrade";
+import { useLiveTradeStore } from "./store/liveTradeStore";
 import { usePaperAlerts } from "./paper/useAlerts";
 import { SessionsMenu } from "./panels/SessionsMenu";
 import { SymbolSelector } from "./panels/SymbolSelector";
@@ -324,6 +327,19 @@ export default function App() {
       markers.push(...paperMarkers(slot.signals ?? NO_PAPER_SIGNALS, times, slot.slot === "1" ? "" : `${slot.slot}·`));
     }
   }
+  const liveReal = useLiveTradeStore((s) => s.real);
+  const liveClosed = useLiveTradeStore((s) => s.closedToday);
+  if ((symbol === "NIFTY50" || symbol === "SENSEX") && !replayActive) {
+    for (const m of realSpotMarks([...liveReal, ...liveClosed], symbol === "SENSEX" ? "SENSEX" : "NIFTY")) {
+      markers.push({
+        time: snapBar(m.time) as UTCTimestamp,
+        position: m.kind === "entry" ? (m.long ? "belowBar" : "aboveBar") : m.long ? "aboveBar" : "belowBar",
+        shape: m.kind === "exit" ? "square" : m.long ? "arrowUp" : "arrowDown",
+        color: m.kind === "exit" ? "#f59e0b" : "#38bdf8",
+        text: m.text,
+      });
+    }
+  }
   const tradeOverlay = usePaperTradesStore((s) => s.overlay);
   const paperFocus = usePaperTradesStore((s) => s.focus);
   const [similarOpen, setSimilarOpen] = useState(false);
@@ -413,7 +429,7 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <AssistHost />
+      <AssistHost onOpenLiveTrade={() => setView("chart")} />
       <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-4 border-b border-white/10 px-3 py-1">
         <span className="text-sm font-semibold tracking-tight">TradeBoss</span>
         <div className="flex items-center gap-1 rounded border border-white/10 p-0.5" data-testid="main-view-tabs">
@@ -695,6 +711,7 @@ export default function App() {
           </div>
         )}
         {marketPanelOpen && <MarketViewPanel />}
+        <LiveTradePanel />
         {similarOpen && (
           <SimilarPanel
             symbol={symbol}

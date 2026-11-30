@@ -52,6 +52,7 @@ def default_settings() -> dict[str, Any]:
         "day_loss": DEFAULT_DAY_LOSS,
         "account_pause": DEFAULT_ACCOUNT_PAUSE,
         "start_balance": None,
+        "lock_1r_at_2r": True,
     }
 
 
@@ -60,6 +61,7 @@ def normalise_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     base = default_settings()
     data = raw or {}
     base["enabled"] = bool(data.get("enabled", True))
+    base["lock_1r_at_2r"] = bool(data.get("lock_1r_at_2r", True))
     raw_slots = data.get("slots")
     if isinstance(raw_slots, list) and raw_slots:
         slots = [str(item).strip() for item in raw_slots if str(item).strip() and str(item).strip() != "4"]
@@ -834,6 +836,9 @@ class AssistJournal:
             "moved_at": int(body["moved_at"]),
             "updated_at": int(body["updated_at"]),
         }
+        if body.get("kind"):
+            # an assist-side move (the +1R lock), not a paper trail; trails_on_time only reads paper trails
+            row["kind"] = str(body["kind"])
         trails = [item for item in (found.get("trails") or []) if item.get("paper_stop") != paper_stop]
         trails.append(row)
         found["trails"] = trails

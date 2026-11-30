@@ -200,6 +200,8 @@ class LiveService:
             FuturesTickRecorder(cfg.ticks_dir or (cfg.state_dir.parent / "ticks")) if cfg.tick_recorder_enabled else None
         )
         self._refused_logged: tuple[str, ...] = ()  # the option keys the cap refused, as last logged
+        #: contracts of open real (assist) trades: held on the feed like paper's own, so the LTP keeps moving
+        self.assist_keys: frozenset[str] = frozenset()
         self._day_files_closed = False
         self.vix = VixSeries()
         paper_base = cfg.paper_dir or (cfg.state_dir.parent / "paper")
@@ -720,7 +722,7 @@ class LiveService:
 
         chart = self._chart_keys()
         spread = self._spread_session().keys() if self.cfg.spread_recorder_enabled else []
-        held = set(self.paper.held_keys())
+        held = set(self.paper.held_keys()) | set(getattr(self, "assist_keys", ()))
         slot = getattr(self, "expiry_slot", None)
         if slot is not None:
             held |= set(slot.wanted_keys())
@@ -795,6 +797,15 @@ class LiveService:
                 for bar in self.engine.bars(NIFTY_INDEX_KEY, include_withheld=True)
             ]
         self._spreads.close(bars)
+
+    def set_assist_keys(self, keys: set[str] | frozenset[str]) -> bool:
+        """Contracts of open real trades. Resubscribes only when the set changed. True when it changed."""
+        new = frozenset(keys)
+        if new == self.assist_keys:
+            return False
+        self.assist_keys = new
+        self.refresh_subscriptions()
+        return True
 
     def refresh_subscriptions(self) -> None:
         self.connection.set_keys(self.subscription_keys())

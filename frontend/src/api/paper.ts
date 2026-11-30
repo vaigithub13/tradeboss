@@ -173,3 +173,14 @@ export const postAssistPracticeReveal = (): Promise<{ score: { direction_hit: bo
   postJson("/api/paper/assist/practice/reveal", {});
 
 export type { AccountStopProgress, OrderHelper, RealTotals };
+
+export interface PremiumView {
+  symbol: string;
+  key: string | null;
+  ltp: number | null;
+  bars: { time: number; open: number; high: number; low: number; close: number }[];
+}
+
+/** Today's 1m premium bars and LTP of one contract, from the live feed (read only). */
+export const fetchPremium = (symbol: string): Promise<PremiumView> =>
+  getJson<PremiumView>(`/api/paper/premium?symbol=${encodeURIComponent(symbol)}`);
