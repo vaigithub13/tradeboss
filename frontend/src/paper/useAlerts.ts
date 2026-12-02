@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { pushPhone } from "../notify/phone";
 
 import { holdLeader } from "../api/sharedPoll";
 import { useAlertStore } from "../store/alertStore";
@@ -10,8 +11,9 @@ const POLL_MS = 3000;
 
 function notify(a: PaperAlert): void {
   try {
-    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     const { title, body } = alertNotification(a);
+    pushPhone(title, body, `paper:${title}|${body}`);
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     new Notification(title, { body, silent: true }); // the panel plays its own sound
   } catch {
     // notifications blocked or unsupported: the sound still plays

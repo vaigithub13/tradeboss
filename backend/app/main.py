@@ -27,6 +27,7 @@ from app.routes.learn_notes import router as learn_notes_router
 from app.routes.learn_signals import router as learn_signals_router
 from app.routes.live import router as live_router
 from app.routes.market_view import router as market_view_router
+from app.routes.notify import router as notify_router
 from app.routes.options import router as options_router
 from app.routes.paper import router as paper_router
 from app.routes.pine import router as pine_router
@@ -180,6 +181,7 @@ app.include_router(scanner_router)
 app.include_router(similar_router)
 app.include_router(pine_router)
 app.include_router(ai_router)
+app.include_router(notify_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_origin, "http://127.0.0.1:5173"],

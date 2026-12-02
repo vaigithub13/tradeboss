@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { pushPhone } from "../notify/phone";
 
 import {
   fetchAssist,
@@ -72,6 +73,7 @@ function asAssist(slot: PaperStatus): AssistSlot {
 
 function notify(title: string, body: string): void {
   try {
+    pushPhone(title, body, `assist:${title}|${body}`);
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     new Notification(title, { body, silent: true });
   } catch {

@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     # Backend log: data/logs/backend-YYYY-MM-DD.log next to the terminal (tests turn it off in conftest)
     backend_log_file: bool = True
 
+    # Phone alerts: every desktop popup (scanner, paper, real-trade assist, Pine) is also pushed to the ntfy
+    # app on your phone. Blank topic = off. The topic is the only "password", so keep it random.
+    phone_alert_topic: str | None = None
+    phone_alert_server: str = "https://ntfy.sh"
+
     # ---- Phase 2b: live feed (one connection, max) -------------------------------------------
     live_feed_enabled: bool = True
     # 09:15 bar volume baseline: "pre_open_inclusive" (default; 5 Oct was 260 under official)

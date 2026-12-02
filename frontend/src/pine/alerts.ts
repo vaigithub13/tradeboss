@@ -1,4 +1,5 @@
 import { playPineAlertSound } from "../paper/sounds";
+import { pushPhone } from "../notify/phone";
 import { useAlertStore } from "../store/alertStore";
 import { usePineLiveStore, type PineAlertRow } from "../store/pineLiveStore";
 import { alertDedupeKey, type PineSignal } from "./signals";
@@ -19,8 +20,9 @@ export function pineNotification(row: PineAlertRow): { title: string; body: stri
 
 function notifyBrowser(row: PineAlertRow): void {
   try {
-    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     const { title, body } = pineNotification(row);
+    pushPhone(title, body, `pine:${title}|${body}`);
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     new Notification(title, { body, silent: true });
   } catch {
     // denied / unsupported — sound + log still work

@@ -2708,3 +2708,8 @@ Done before the open at the user's request. The session backend runs without rel
 - **Learn signals no longer touch the tab title** (no title flash, no reset to "TradeBoss"); only the real-assist LIVE TRADE state changes it. Sound and the yellow banner stay.
 
 Tests: `test_scanner_process.py` (4: worker path with live rows, a 3 s busy scan leaves loop lag and an assist-style poll under 1 s, `timed`, stall dump), `client.test.ts` (3 s busy and a 7 s gap ride out; reconnect after 12 s), `countdown.test.ts` (08:41 on 1 Dec reads 6h 49m), `titleGuard.test.ts`.
+
+## 2026-12-02 Phone alerts for desktop popups
+- New `POST /api/notify/phone` (backend/app/routes/notify.py) forwards popups to the ntfy phone app; topic in `.env` as `PHONE_ALERT_TOPIC` (blank = off). Same key sent once per hour, so several tabs do not duplicate.
+- Frontend `src/notify/phone.ts` `pushPhone()` is called by all four popup sources: Stock Scanner, paper desk entries/exits, real-trade assist (slots 5/7), Pine live alerts. Sent even when browser notifications are blocked. Read-only: nothing places orders.
+- Tests: backend/tests/test_notify_phone.py. Typecheck clean.
