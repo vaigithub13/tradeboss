@@ -135,3 +135,16 @@ export function playPineAlertSound(kind: "buy" | "sell" | "exit", volume: number
   else if (kind === "sell") playPlan(sellPlan(), volume);
   else playPlan(exitPlan(), volume);
 }
+
+/** Learn watch-only chime: two quiet sine notes a sixth apart. Soft and short, so it is never mistaken for the
+ * real-assist square beeps, the paper chime or the exit bell. Off unless turned on in the Learn settings. */
+export function learnChimePlan(): Tone[] {
+  return [
+    { at: 0, freq: 659.25, dur: 0.7, gain: 0.25, type: "sine" },
+    { at: 0.22, freq: 1046.5, dur: 0.9, gain: 0.2, type: "sine" },
+  ];
+}
+
+export function playLearnChime(volume = 0.4): void {
+  playPlan(learnChimePlan(), volume);
+}

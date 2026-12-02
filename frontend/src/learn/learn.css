@@ -440,9 +440,6 @@
 .learn-dark .heavy .verdict.down { background: #2c1418; color: #fca5a5; }
 
 /* ---------------------------------------------------------------- signal alert */
-.learn .sigalert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; background: #fef3c7; color: #78350f; border-bottom: 1px solid #f59e0b; font-weight: 600; white-space: pre-line; }
-.learn .sigalert button { padding: 2px 12px; }
-.learn-dark .sigalert { background: #3a2a0a; color: #fde68a; border-bottom-color: #92400e; }
 
 .learn .bigctl { display: inline-flex; align-items: center; gap: 4px; }
 .learn .bigctl select { font-size: 12px; }

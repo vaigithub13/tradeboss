@@ -31,9 +31,10 @@ import { SignalsPanel } from "./SignalsPanel";
 import { FootprintPanel } from "./FootprintPanel";
 import { closedBars as closedFp, deltaTags, fetchFootprint, hasFootprint, type DeltaTag } from "./footprint";
 import { COMPONENTS, type CompBar } from "./components";
-import { alertText, freshSignals } from "./alerts";
+import { LearnChimeToggle } from "./LearnWatcher";
+import { useLearnWatchStore } from "../store/learnWatchStore";
 import { BIG_LOTS, fetchBigTrades, visibleTrades, type BigTradesResponse } from "./bigtrades";
-import { audioReady, buyPlan, playPlan, sellPlan, unlockAudio } from "../paper/sounds";
+import { audioReady, unlockAudio } from "../paper/sounds";
 import { emptyBook } from "./signals";
 import { closedBars, shownBars, type LearnBar } from "./structure";
 import type { StudyLayers, StudyNote } from "./study";
@@ -127,10 +128,6 @@ export function LearnTab({
   const [showBig, setShowBig] = useState(false);
   const [bigLots, setBigLots] = useState<number>(100);
   const [bigData, setBigData] = useState<BigTradesResponse | null>(null);
-  const [alertMsg, setAlertMsg] = useState<string | null>(null);
-  const [soundReady, setSoundReady] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const seenAlerts = useRef<Set<string>>(new Set());
   const [fpTags, setFpTags] = useState<Record<string, DeltaTag>>({});
   const [compBars, setCompBars] = useState<Record<string, CompBar[]> | null>(null);
   const [compTick, setCompTick] = useState(0);
@@ -526,16 +523,21 @@ export function LearnTab({
     };
   }, [showBig, symbol, dayKey, bigLots, liveDay]);
 
-  // Signal alert: sound + banner, once per new open signal (live only). Watch-only, so it never touches the
-  // tab title: only the real-assist LIVE TRADE state may change it.
+  // Learn signals go to the shared watch-only store; the cards (Chart and Learn tabs) show them. No sound or banner
+  // here, and never the tab title: only the real-assist LIVE TRADE state may change it.
+  const setWatchSource = useLearnWatchStore((state) => state.setSource);
+  const clearWatchSource = useLearnWatchStore((state) => state.clearSource);
+  const setWatchSummary = useLearnWatchStore((state) => state.setSummary);
   useEffect(() => {
-    const list = read?.signals.signals ?? [];
-    const fresh = freshSignals(list, seenAlerts.current, Math.floor(Date.now() / 1000), replay);
-    if (fresh.length === 0) return;
-    for (const signal of fresh) seenAlerts.current.add(signal.id);
-    setAlertMsg(fresh.map(alertText).join("\n"));
-    if (!muted && audioReady()) for (const signal of fresh) playPlan(signal.side === "buy" ? buyPlan() : sellPlan(), 0.9);
-  }, [read, replay, muted]);
+    const key = `learn:${symbol}`;
+    if (bars || replay || !read) {
+      clearWatchSource(key);
+      return;
+    }
+    setWatchSource(key, read.signals.signals);
+  }, [bars, clearWatchSource, read, replay, setWatchSource, symbol]);
+  useEffect(() => () => clearWatchSource(`learn:${symbol}`), [clearWatchSource, symbol]);
+  useEffect(() => { if (summary) setWatchSummary(summary); }, [setWatchSummary, summary]);
   const daySignals = useMemo(
     () => (read?.signals.signals ?? []).filter((signal) => istClock(signal.time).day === dayKey),
     [read, dayKey],
@@ -563,7 +565,7 @@ export function LearnTab({
       className={`learn${theme === "dark" ? " learn-dark" : ""}`}
       data-testid="learn-pane"
       onPointerDown={() => {
-        if (!audioReady()) void unlockAudio().then(setSoundReady);
+        if (!audioReady()) void unlockAudio();
       }}
     >
       <header>
@@ -597,12 +599,7 @@ export function LearnTab({
         }}>Replay</button>
         <button type="button" className="ghost" aria-pressed={showFp} data-testid="learn-footprint-toggle" onClick={() => setShowFp((on) => !on)}
           title="Estimated bid × ask volume per price from the near-month future">Footprint</button>
-        <button type="button" className="ghost" data-testid="learn-sound" aria-pressed={soundReady && !muted}
-          title={soundReady ? "A chime plays when a new signal opens" : "Browsers allow sound only after a click: click here once"}
-          onClick={() => {
-            if (!soundReady) void unlockAudio().then(setSoundReady);
-            else setMuted((on) => !on);
-          }}>{!soundReady ? "🔔 Enable sound" : muted ? "🔕 Muted" : "🔔 Sound on"}</button>
+        <LearnChimeToggle className="ghost" />
         {hasFootprint(symbol) && (
           <span className="bigctl">
             <button type="button" className="ghost" aria-pressed={showBig} data-testid="learn-bigtrades-toggle" onClick={() => setShowBig((on) => !on)}
@@ -667,12 +664,6 @@ export function LearnTab({
           {countdownLine(clock, timeframe, TF_SECONDS[timeframe] ?? 300, replay, symbol)}
         </p>
       </header>
-      {alertMsg && (
-        <div className="sigalert" data-testid="learn-signal-alert" role="alert">
-          <span>{alertMsg}</span>
-          <button type="button" onClick={() => setAlertMsg(null)}>OK</button>
-        </div>
-      )}
       <div className={`banner${warn ? " warn" : ""}`} data-testid="learn-banner">{banner}</div>
       {replay && cursor != null && (
         <div className="replaybar">

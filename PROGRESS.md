@@ -2713,3 +2713,16 @@ Tests: `test_scanner_process.py` (4: worker path with live rows, a 3 s busy scan
 - New `POST /api/notify/phone` (backend/app/routes/notify.py) forwards popups to the ntfy phone app; topic in `.env` as `PHONE_ALERT_TOPIC` (blank = off). Same key sent once per hour, so several tabs do not duplicate.
 - Frontend `src/notify/phone.ts` `pushPhone()` is called by all four popup sources: Stock Scanner, paper desk entries/exits, real-trade assist (slots 5/7), Pine live alerts. Sent even when browser notifications are blocked. Read-only: nothing places orders.
 - Tests: backend/tests/test_notify_phone.py. Typecheck clean.
+
+## 3 Dec 2026 — Learn signals as watch-only cards
+
+UI only; no paper, real-assist or order changes. Done at 00:00 IST, outside market hours.
+
+- **Cards on the Chart and Learn tabs** (`learn/LearnWatcher.tsx`). An always-mounted `LearnWatcher` reads NIFTY50 and SENSEX 5m candles (plus the Nifty heavyweights for CMP) every 30 s in market hours, 10 min otherwise. It computes the same Learn signal book in a Web Worker (`watch.worker.ts`, `watchJob.ts`) and stores it in `learnWatchStore`. The open Learn tab also publishes its own book there, and the two are combined by signal id, with a resolved copy taking precedence over an open one.
+  - **Card:** grey/blue with a dashed border, fixed at the bottom left, away from the LIVE TRADE banner. It shows the header "LEARN · watch only · not a trade", the setups and side, entry, SL, TP, R in points, a one-line "why", and each setup's live win rate from `summary.json` (e.g. "UNI live: 0/3"). There is no "I took it", no real-assist entry, no SL alerts and no phone push. The only button is × (hide).
+  - **Merging:** signals with the same symbol, time, entry and side make one card, e.g. "FVG + OTE + UNI buy".
+  - **Result:** once every merged setup has resolved, the card reads "TP ✓ +xR", "SL ✗ −1R", "expired", or per setup when the results differ. It hides 10 minutes after the last exit. The Signals tab keeps the history.
+- **Sound:** off by default. A "Learn chime" toggle, on the cards and in the Learn header, plays a soft two-note sine chime (`learnChimePlan`). It differs from the real-assist square beeps and is persisted per browser. The Learn tab's old buy/sell sound and yellow alert banner were removed.
+- Learn still never changes the tab title (`titleGuard.test.ts`).
+
+Tests: `watchCards.test.ts` (8: merge, keep apart, outcomes and 10-minute hide, mixed results, union, win rate, header, chime differs from the assist sound) and `LearnWatcher.test.tsx` (6: card has no trade controls or title change, resolve then hide, win rates, silent by default and chime once when on, hide on ×, watcher fills the store).

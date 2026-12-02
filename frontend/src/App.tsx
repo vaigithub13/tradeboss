@@ -57,6 +57,7 @@ import { useSensexChartStore } from "./store/chartStore";
 import { useSensexIndicatorStore } from "./store/indicatorStore";
 import { chartHidden, type MainView } from "./chart/controls";
 import { LearnTab } from "./learn/LearnTab";
+import { LearnCards, LearnWatcher } from "./learn/LearnWatcher";
 import type { LiveView } from "./live/protocol";
 import type { PatternShade } from "./chart/similarShade";
 import { SimilarPanel } from "./panels/SimilarPanel";
@@ -430,6 +431,8 @@ export default function App() {
   return (
     <div className="flex h-full flex-col">
       <AssistHost onOpenLiveTrade={() => setView("chart")} />
+      <LearnWatcher />
+      {(mainView === "chart" || mainView === "learn") && <LearnCards />}
       <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-4 border-b border-white/10 px-3 py-1">
         <span className="text-sm font-semibold tracking-tight">TradeBoss</span>
         <div className="flex items-center gap-1 rounded border border-white/10 p-0.5" data-testid="main-view-tabs">
