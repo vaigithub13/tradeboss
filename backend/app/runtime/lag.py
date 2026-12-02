@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from pathlib import Path
 
 log = logging.getLogger("tradeboss.loop")
 
@@ -63,12 +64,53 @@ def pace() -> None:
         time.sleep(0)
 
 
-async def loop_lag_probe(period: float = 0.1) -> None:
-    """Sleep `period` and record how late the wake was. Cancelled with the app."""
-    import asyncio
+#: a loop that has not woken for this long gets every thread's stack written to the stall file
+STALL_DUMP_S = 2.0
 
-    while True:
-        started = time.perf_counter()
-        await asyncio.sleep(period)
-        late_ms = (time.perf_counter() - started - period) * 1000
-        note_loop_lag(max(0.0, late_ms))
+
+async def loop_lag_probe(period: float = 0.1, stall_file: "Path | None" = None) -> None:
+    """Sleep `period` and record how late the wake was. Cancelled with the app.
+
+    With `stall_file`, a C-level watchdog (faulthandler) is re-armed on every wake; when the loop stalls for
+    STALL_DUMP_S it appends all thread stacks to that file, even while some C call holds the GIL. That names the
+    work that blocked the loop."""
+    import asyncio
+    import faulthandler
+
+    handle = None
+    if stall_file is not None:
+        try:
+            stall_file.parent.mkdir(parents=True, exist_ok=True)
+            handle = stall_file.open("a", encoding="utf-8")
+        except OSError as exc:
+            log.warning("loop stall dump off: %s", exc)
+    try:
+        while True:
+            if handle is not None:
+                faulthandler.dump_traceback_later(STALL_DUMP_S, repeat=False, file=handle)
+            started = time.perf_counter()
+            await asyncio.sleep(period)
+            late_ms = (time.perf_counter() - started - period) * 1000
+            note_loop_lag(max(0.0, late_ms))
+    finally:
+        if handle is not None:
+            faulthandler.cancel_dump_traceback_later()
+            handle.close()
+
+
+class timed:
+    """`with timed("paper bars"):` logs the block when it held the loop for `warn_ms` or more."""
+
+    def __init__(self, name: str, warn_ms: float = 150.0) -> None:
+        self.name = name
+        self.warn_ms = warn_ms
+        self.started = 0.0
+
+    def __enter__(self) -> "timed":
+        self.started = time.perf_counter()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        took = (time.perf_counter() - self.started) * 1000
+        if took >= self.warn_ms:
+            log.warning("loop task %s took %.0f ms", self.name, took)

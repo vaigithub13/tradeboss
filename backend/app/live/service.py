@@ -38,6 +38,7 @@ from app.live.frames import OPENISH_STATUSES
 from app.live.hub import LiveHub
 from app.live.minutelog import append_jsonl, minutes_path, read_phase, write_minute_log
 from app.live.model import IST, Bar, BarEvent, ist_date
+from app.runtime.lag import timed
 from app.live.overlay import LiveOverlay
 from app.live.persist import ReconcileState, is_stored, upsert_bars
 from app.live.reconcile import reconcile_missed, reconcile_today
@@ -304,21 +305,23 @@ class LiveService:
             except Exception:  # noqa: BLE001 - the futures tick recorder must never stop the feed
                 pass
         self.paper.on_depth(raw)  # before the engine: a bar this frame closes sees this frame's quotes
-        with self._elock:
+        with self._elock, timed("engine frame", warn_ms=150):
             self.engine.on_frame(raw, wall)
             now_ms = self.engine.current_ts
             index_ticks = {k: self.engine.ticked[k] for k in _PAPER_INDEX_KEYS if k in self.engine.ticked}
             option_prices = {
                 k: v for k, v in self.engine.ticked.items() if k.startswith(_PAPER_FO_PREFIXES)
             }
-        self._drain()
+        with timed("drain", warn_ms=150):
+            self._drain()
         if now_ms > 0:
             for index_key, index_price in index_ticks.items():
                 # stop orders fire on the live index price; desk routes by slot symbol
                 self.paper.on_index_tick(index_price, now_ms=now_ms, index_key=index_key)
             for key, ltp in option_prices.items():
                 self.paper.on_option_tick(key, ltp, now_ms=now_ms)  # premium exits on the contract's traded price
-            self.paper.on_clock(now_ms)  # 15:15:00 square-off at this frame's quote (exchange time)
+            with timed("paper clock", warn_ms=150):
+                self.paper.on_clock(now_ms)  # 15:15:00 square-off at this frame's quote (exchange time)
             self._drive_expiry(now_ms, index_ticks, option_prices)
         self._record_spreads(raw)
 
@@ -344,7 +347,8 @@ class LiveService:
             finished = self.engine.take_finished()
             day = self.engine.day
         if events:
-            self._feed_paper(events)
+            with timed("paper bars", warn_ms=150):
+                self._feed_paper(events)
             by_dir: dict[str, list[Bar]] = {}
             for ev in events:
                 by_dir.setdefault(symbol_dir_name(ev.key), []).append(ev.bar)

@@ -16,7 +16,3 @@ export function alertText(s: WatchSignal): string {
   const name = s.symbol === "NIFTY50" ? "NIFTY" : s.symbol;
   return `${s.side === "buy" ? "🟢 BUY" : "🔴 SELL"} ${name} · ${setupLabel(s.setup)} · entry ${s.entry} · SL ${s.sl} (${s.risk} pts) · TP ${s.tp} · ${learnAxisTime(s.time)} IST`;
 }
-
-export function titleText(s: WatchSignal): string {
-  return `${s.side === "buy" ? "🟢 BUY" : "🔴 SELL"} ${s.entry}`;
-}

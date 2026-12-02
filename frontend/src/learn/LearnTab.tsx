@@ -31,7 +31,7 @@ import { SignalsPanel } from "./SignalsPanel";
 import { FootprintPanel } from "./FootprintPanel";
 import { closedBars as closedFp, deltaTags, fetchFootprint, hasFootprint, type DeltaTag } from "./footprint";
 import { COMPONENTS, type CompBar } from "./components";
-import { alertText, freshSignals, titleText } from "./alerts";
+import { alertText, freshSignals } from "./alerts";
 import { BIG_LOTS, fetchBigTrades, visibleTrades, type BigTradesResponse } from "./bigtrades";
 import { audioReady, buyPlan, playPlan, sellPlan, unlockAudio } from "../paper/sounds";
 import { emptyBook } from "./signals";
@@ -131,7 +131,6 @@ export function LearnTab({
   const [soundReady, setSoundReady] = useState(false);
   const [muted, setMuted] = useState(false);
   const seenAlerts = useRef<Set<string>>(new Set());
-  const titleTimer = useRef<number | null>(null);
   const [fpTags, setFpTags] = useState<Record<string, DeltaTag>>({});
   const [compBars, setCompBars] = useState<Record<string, CompBar[]> | null>(null);
   const [compTick, setCompTick] = useState(0);
@@ -527,27 +526,16 @@ export function LearnTab({
     };
   }, [showBig, symbol, dayKey, bigLots, liveDay]);
 
-  // Signal alert: sound + banner + flashing tab title, once per new open signal (live only).
-  const stopTitle = () => {
-    if (titleTimer.current != null) window.clearInterval(titleTimer.current);
-    titleTimer.current = null;
-    document.title = "TradeBoss";
-  };
+  // Signal alert: sound + banner, once per new open signal (live only). Watch-only, so it never touches the
+  // tab title: only the real-assist LIVE TRADE state may change it.
   useEffect(() => {
     const list = read?.signals.signals ?? [];
     const fresh = freshSignals(list, seenAlerts.current, Math.floor(Date.now() / 1000), replay);
     if (fresh.length === 0) return;
     for (const signal of fresh) seenAlerts.current.add(signal.id);
-    const last = fresh[fresh.length - 1]!;
     setAlertMsg(fresh.map(alertText).join("\n"));
     if (!muted && audioReady()) for (const signal of fresh) playPlan(signal.side === "buy" ? buyPlan() : sellPlan(), 0.9);
-    if (titleTimer.current != null) window.clearInterval(titleTimer.current);
-    let k = 0;
-    titleTimer.current = window.setInterval(() => {
-      document.title = k++ % 2 ? titleText(last) : "TradeBoss · Learn";
-    }, 800);
   }, [read, replay, muted]);
-  useEffect(() => () => stopTitle(), []);
   const daySignals = useMemo(
     () => (read?.signals.signals ?? []).filter((signal) => istClock(signal.time).day === dayKey),
     [read, dayKey],
@@ -682,7 +670,7 @@ export function LearnTab({
       {alertMsg && (
         <div className="sigalert" data-testid="learn-signal-alert" role="alert">
           <span>{alertMsg}</span>
-          <button type="button" onClick={() => { setAlertMsg(null); stopTitle(); }}>OK</button>
+          <button type="button" onClick={() => setAlertMsg(null)}>OK</button>
         </div>
       )}
       <div className={`banner${warn ? " warn" : ""}`} data-testid="learn-banner">{banner}</div>

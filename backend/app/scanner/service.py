@@ -57,9 +57,68 @@ def _read(path: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _scan_compute(job: dict[str, Any]) -> dict[str, Any]:
+    """Runs in a worker process: the scan's CPU work (load, apply, signals, heat), away from the live loop's GIL.
+
+    History comes from the Parquet files; today's live rows come in `job["overlay"]` (1m rows per folder), the same
+    rows the live service's overlay would give in the main process."""
+    from app.data.store import CandleStore, set_overlay
+    from app.scanner.timemachine import run_time_machine
+
+    overlay: dict[str, list[dict]] = job["overlay"]
+    set_overlay(lambda folder: overlay.get(folder, []))
+    svc = ScannerService(
+        Path(job["root"]),
+        store=CandleStore(Path(job["candles_dir"])),
+        instruments_dir=Path(job["instruments_dir"]) if job.get("instruments_dir") else None,
+    )
+    now = datetime.fromisoformat(job["now"])
+    state = job["state"]
+    settings = svc.settings()
+    symbols, sectors, nifty, unmapped = svc._live_feed(now)
+    day = now.date()
+    as_of = int(now.timestamp())
+    apply_until(state, symbols, day, as_of, settings)
+    rows = scan_feed(
+        symbols, sectors, nifty, day=day, as_of=as_of, settings=settings, state=state,
+        proven=proven_pairs(svc.rankings()), folders=getattr(svc, "_folders", None), tm=run_time_machine,
+    )
+    heat = svc._cache_heat(symbols, sectors, nifty, now)
+    return {"state": state, "rows": rows, "unmapped": unmapped, "heat": heat}
+
+
+_SCAN_PROCESS: Any = None
+
+
+def scan_process_pool() -> Any:
+    """One spawned worker for the 5m scan. Separate from the Time Machine pool."""
+    global _SCAN_PROCESS
+    if _SCAN_PROCESS is None:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        _SCAN_PROCESS = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+    return _SCAN_PROCESS
+
+
+def shutdown_scan_process() -> None:
+    """Stop the scan worker (app shutdown), so no executor thread outlives the interpreter."""
+    global _SCAN_PROCESS
+    pool, _SCAN_PROCESS = _SCAN_PROCESS, None
+    if pool is not None:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+#: a scan normally takes 4-7 minutes on one core; past this the thread path runs instead
+SCAN_PROCESS_TIMEOUT_S = 900
+
+
 class ScannerService:
-    def __init__(self, root: Path, *, feed=None, store=None, instruments_dir: Path | None = None) -> None:
+    def __init__(self, root: Path, *, feed=None, store=None, instruments_dir: Path | None = None,
+                 use_process: bool | None = None) -> None:
         self.root = root
+        #: run the scan in a worker process (production default; tests pass a feed and stay in-thread)
+        self.use_process = use_process
         self.feed = feed  # test double: () -> (symbols, sectors, nifty, unmapped, day, now)
         self.store = store
         self.instruments_dir = instruments_dir
@@ -179,29 +238,77 @@ class ScannerService:
         return symbols, sectors, nifty, unmapped
 
     # ---------------------------------------------------------------- actions
+    def _process_wanted(self) -> bool:
+        if self.use_process is not None:
+            return self.use_process
+        return self.feed is None and self.store is not None and scheduler_wanted()
+
+    def overlay_job(self, now: datetime, state: dict[str, Any]) -> dict[str, Any]:
+        """What the worker needs: paths, the state, and today's live 1m rows of the universe and NIFTY50."""
+        from app.data.store import _overlay_rows
+        from app.upstox.instruments import current_index
+
+        settings = self.settings()
+        index = current_index(self.instruments_dir) if self.instruments_dir else None
+        try:
+            resolved, _unmapped = resolve_universe(index, settings.universe)
+        except KeyError:
+            resolved = []
+        folders = [stock.folder for stock in resolved] + ["NIFTY50"]
+        return {
+            "root": str(self.root),
+            "candles_dir": str(self.store.base_dir),
+            "instruments_dir": str(self.instruments_dir) if self.instruments_dir else None,
+            "now": now.isoformat(),
+            "state": state,
+            "overlay": {folder: list(_overlay_rows(folder, 1)) for folder in folders},
+        }
+
+    def _compute_in_process(self, now: datetime, state: dict[str, Any]) -> tuple[dict[str, Any], list, list] | None:
+        import copy
+        import time as _time
+
+        job = self.overlay_job(now, copy.deepcopy(state))
+        started = _time.perf_counter()
+        try:
+            out = scan_process_pool().submit(_scan_compute, job).result(timeout=SCAN_PROCESS_TIMEOUT_S)
+        except Exception:
+            log.exception("scanner worker process failed; scanning in the thread instead")
+            return None
+        log.info("scanner worker process done in %.1fs", _time.perf_counter() - started)
+        self._heat = out["heat"]
+        self._heat_day = now.date().isoformat()
+        return out["state"], out["rows"], out["unmapped"]
+
     def scan(self, now: datetime | None = None) -> dict[str, Any]:
         now = (now or datetime.now(IST)).astimezone(IST)
         started = datetime.now(IST)
         log.info("scanner scan start %s", now.isoformat(timespec="seconds"))
-        symbols, sectors, nifty, unmapped = self._live_feed(now)
         day = now.date()
         state = self._load_state(day)
+        computed = self._compute_in_process(now, state) if self._process_wanted() else None
+        if computed is not None:
+            state, rows, unmapped = computed
+        else:
+            symbols, sectors, nifty, unmapped = self._live_feed(now)
+            settings = self.settings()
+            proven = proven_pairs(self.rankings())
+            as_of = int(now.timestamp())
+            apply_until(state, symbols, day, as_of, settings)
+            rows = scan_feed(
+                symbols,
+                sectors,
+                nifty,
+                day=day,
+                as_of=as_of,
+                settings=settings,
+                state=state,
+                proven=proven,
+                folders=getattr(self, "_folders", None),
+                tm=self._run_tm,
+            )
+            self._cache_heat(symbols, sectors, nifty, now)
         settings = self.settings()
-        proven = proven_pairs(self.rankings())
-        as_of = int(now.timestamp())
-        apply_until(state, symbols, day, as_of, settings)
-        rows = scan_feed(
-            symbols,
-            sectors,
-            nifty,
-            day=day,
-            as_of=as_of,
-            settings=settings,
-            state=state,
-            proven=proven,
-            folders=getattr(self, "_folders", None),
-            tm=self._run_tm,
-        )
         merge_signals(state, rows)
         state["signals"] = unique_plans(state.get("signals") or [])
         note_alerts(state, rows, [])
@@ -209,7 +316,6 @@ class ScannerService:
         note_entries(state, taken)
         state["last_scan"] = now.isoformat()
         state["unmapped"] = unmapped
-        self._cache_heat(symbols, sectors, nifty, now)
         self._save_state(state)
         log.info("scanner scan done in %.1fs", (datetime.now(IST) - started).total_seconds())
         notify = self.on_scan_done

@@ -155,6 +155,8 @@ describe("silent stream reconnect", () => {
     sockets[0]!.open();
     client.setView({ symbol: "NIFTY50", timeframe: "5m", sessions: ["normal"], indicators: [] });
     advance(6000);
+    expect(sockets[0]!.closed).toBe(false); // one quiet window is tolerated
+    advance(6000);
     expect(sockets[0]!.closed).toBe(true);
     advance(1000);
     expect(sockets).toHaveLength(2);

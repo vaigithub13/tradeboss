@@ -109,7 +109,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
         _app.state.scanner.on_scan_done = _notify_scan
         scanner_task = asyncio.create_task(scanner_loop(_app.state.scanner))
-        lag_task = asyncio.create_task(loop_lag_probe())
+        lag_task = asyncio.create_task(loop_lag_probe(stall_file=settings.data_dir / "logs" / "loop-stalls.log"))
         kickoff_rank_if_stale(_app.state.scanner)
     prediction_schedule = None
     learn_signal_schedule = None
@@ -152,6 +152,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             prediction_schedule.stop()
         if learn_signal_schedule is not None:
             learn_signal_schedule.stop()
+        from app.scanner.service import shutdown_scan_process
+
+        await asyncio.to_thread(shutdown_scan_process)
         clear(own_path)
 
 

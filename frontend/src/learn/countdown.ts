@@ -28,14 +28,24 @@ export function nextBarClose(now: number, tfSeconds: number): number {
   return open + step * tfSeconds;
 }
 
+/** When an event counts down to: an expiry settles at the 15:30 IST close, everything else is shown from the open. */
+export function eventMoment(kind: string, day: string): number {
+  const [year, month, date] = day.split("-").map(Number);
+  const expiry = kind === "expiry";
+  const hour = expiry ? 15 : 9;
+  const minute = expiry ? 30 : 15;
+  return istEpoch(year ?? 1970, month ?? 1, date ?? 1, hour, minute);
+}
+
 export function nextEvent(now: number, symbol: string): { title: string; at: number } | null {
+  let best: { title: string; at: number } | null = null;
   for (const item of allEvents()) {
     if (item.symbols.length > 0 && !item.symbols.includes(symbol)) continue;
-    const [year, month, date] = item.date.split("-").map(Number);
-    const at = istEpoch(year ?? 1970, month ?? 1, date ?? 1, 9, 15);
-    if (at > now) return { title: item.verified ? item.title : `${item.title} (unverified)`, at };
+    const at = eventMoment(item.kind, item.date);
+    if (at <= now || (best != null && at >= best.at)) continue;
+    best = { title: item.verified ? item.title : `${item.title} (unverified)`, at };
   }
-  return null;
+  return best;
 }
 
 /** mm:ss until the open candle closes. Replay and a shut market stay blank. */

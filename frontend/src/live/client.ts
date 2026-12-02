@@ -2,8 +2,9 @@
  * WebSocket client for /api/live/ws (one per tab; the backend shares ONE Upstox connection).
  *
  * - reconnects with backoff (1 s, 2 s, 4 s ... 10 s) and re-sends the current view
- * - a silent socket (no message for `watchdogMs`; the server sends a status every second) is
- *   closed and re-opened
+ * - a silent socket is closed and re-opened only after TWO quiet `watchdogMs` windows in a row (the server sends a
+ *   status every second). One missed window is tolerated: a backend busy at a candle close is not a dead socket,
+ *   and the badge keeps showing the link as open meanwhile
  * - UI updates are throttled: bar messages are folded per symbol/timeframe and delivered at most
  *   once per `throttleMs` (~5 per second), always the NEWEST candles
  *
@@ -50,6 +51,8 @@ export interface LiveClientOptions {
 
 const OPEN = 1;
 const DEFAULT_BACKOFF = [1000, 2000, 4000, 8000, 10000] as const;
+/** Quiet watchdog windows tolerated before the socket is reopened. */
+export const TOLERATED_MISSED_WINDOWS = 1;
 
 export class LiveClient {
   private socket: SocketLike | null = null;
@@ -187,14 +190,18 @@ export class LiveClient {
     }, wait);
   }
 
-  private armWatchdog(): void {
+  private armWatchdog(missed = 0): void {
     const t = this.opts.timers;
     if (this.watchdogTimer !== null) t.clearTimeout(this.watchdogTimer);
     this.watchdogTimer = t.setTimeout(() => {
       this.watchdogTimer = null;
       const s = this.socket;
       if (!s) return;
-      this.handlers.onReconnect?.(`no websocket message for ${this.watchdogMs}ms`);
+      if (missed < TOLERATED_MISSED_WINDOWS) {
+        this.armWatchdog(missed + 1); // one quiet window: wait once more before calling the socket dead
+        return;
+      }
+      this.handlers.onReconnect?.(`no websocket message for ${this.watchdogMs * (missed + 1)}ms`);
       this.socket = null;
       s.onopen = s.onmessage = s.onclose = s.onerror = null;
       try {

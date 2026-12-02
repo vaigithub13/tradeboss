@@ -2695,3 +2695,16 @@ UI and read-only plumbing. No order path, `LIVE_TRADING` stays false; paper slot
 - Backend: `LiveService.set_assist_keys` keeps an open real contract on the feed after paper exits. The key comes from the instrument master and is synced on each `/assist` poll. `lock_1r_at_2r` was added to the assist settings.
 
 Tests: `test_live_trade_assist.py` (4), `liveTrade.test.ts` (12), `liveTradeHost.test.tsx` (8: banner restore after reload, clear on Closed at, slot 4 silent, SL near and crossed, lock popup on and off, box levels).
+
+## 2 Dec 2026 — Candle-close "reconnecting", expiry countdown, Learn title
+
+Done before the open at the user's request. The session backend runs without reload, so the backend part takes effect at the next restart.
+
+- **"reconnecting" for ~3 s after each 5m close** (1 Dec 10:15:26–29). The backend log shows event-loop lag climbing to 6.0 s at 10:15:25 while the 5m stock scan ran (one scan takes 4–7 minutes). The browser closes a socket after 6 s with no message, so every tab reconnected at 10:15:29. Profiling the scan offline (read-only, stored data) ruled out GC (worst pause 28 ms) and any single long call holding the GIL (≤ 111 ms). The scan is a pure-Python CPU job on a thread, so the loop waits for the GIL after every socket read; with the feed's frame rate that adds up to seconds. Fixes:
+  - The 5m scan's CPU work (load, apply, signals, heat) runs in a spawned worker process (`_scan_compute`, `scan_process_pool` in `scanner/service.py`). History comes from Parquet; today's live 1m rows of the universe and NIFTY50 are handed over from the overlay. If the worker fails, the old thread path runs and the failure is logged. Tests and fed services stay in the thread.
+  - `loop_lag_probe` re-arms a faulthandler watchdog: a loop stalled 2 s or more appends every thread's stack to `data/logs/loop-stalls.log`. `timed(...)` logs engine frame, drain, paper bars and paper clock work that holds the loop 150 ms or more ("loop task … took … ms").
+  - `LiveClient` tolerates one missed watchdog window (reconnects after two quiet 6 s windows, i.e. 12 s), and the link stays "open" meanwhile, so the badge does not flip.
+- **Learn expiry countdown**: events were all timed at 09:15, so at 08:41 on expiry day it said "in 0h 33m". Expiries now count to 15:30 IST (`eventMoment`), and `nextEvent` picks the earliest future moment.
+- **Learn signals no longer touch the tab title** (no title flash, no reset to "TradeBoss"); only the real-assist LIVE TRADE state changes it. Sound and the yellow banner stay.
+
+Tests: `test_scanner_process.py` (4: worker path with live rows, a 3 s busy scan leaves loop lag and an assist-style poll under 1 s, `timed`, stall dump), `client.test.ts` (3 s busy and a 7 s gap ride out; reconnect after 12 s), `countdown.test.ts` (08:41 on 1 Dec reads 6h 49m), `titleGuard.test.ts`.

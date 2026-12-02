@@ -146,20 +146,39 @@ describe("LiveClient connection", () => {
     expect(sockets).toHaveLength(2);
   });
 
-  it("closes and reopens a socket that went silent", () => {
+  it("closes and reopens a socket that went silent for two watchdog windows", () => {
     const { clock, sockets, links, causes, client } = setup({ watchdogMs: 6000 });
     client.start();
     sockets[0]!.open();
     clock.advance(5000);
     sockets[0]!.push({ type: "status", state: "live", since_last_tick_s: 0, market: "open" });
-    clock.advance(5000); // 5 s since the last message: still fine
+    clock.advance(11000); // one missed window is tolerated
     expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.closed).toBe(false);
+    expect(links.at(-1)).toBe("open");
     clock.advance(1500);
     expect(sockets[0]!.closed).toBe(true);
-    expect(causes.at(-1)).toBe("no websocket message for 6000ms");
+    expect(causes.at(-1)).toBe("no websocket message for 12000ms");
     expect(links.at(-1)).toBe("closed");
     clock.advance(1000);
     expect(sockets).toHaveLength(2);
+  });
+
+  it("rides out a backend busy for 3 s, or a whole missed window, at a candle close", () => {
+    const { clock, sockets, links, causes, client } = setup({ watchdogMs: 6000 });
+    client.start();
+    sockets[0]!.open();
+    const status = { type: "status", state: "live", since_last_tick_s: 0, market: "open" } as const;
+    sockets[0]!.push(status);
+    clock.advance(3000); // the 3 s busy loop: no message at all
+    sockets[0]!.push(status);
+    clock.advance(7000); // longer than one window (the 6 s stall of 1 Dec 10:15)
+    sockets[0]!.push(status);
+    clock.advance(1000);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.closed).toBe(false);
+    expect(causes).toEqual([]);
+    expect(links).toEqual(["connecting", "open"]); // never "closed", so the badge never says reconnecting
   });
 
   it("reconnect() closes the socket and schedules a new one with the same view", () => {
