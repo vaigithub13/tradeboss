@@ -2758,3 +2758,22 @@ Done at 16:42–17:30 IST, after the 16:10 cutoff. The session backend was not r
 Idle CPU in both runs is mostly the startup catch-up of the background jobs (similar-days predictions, Learn review), which run the same in both versions. In the bench, the backend has no token, so the feed's subscription and tick-recorder paths are measured separately.
 
 Tests: `test_scanner_book.py` (disabled: no service, snapshot message, 503s, no stock keys), `test_candles_api.py` (six stock requests: peak 2 in flight while health and index candles still answer; symbol path guard), `test_live_ticks.py` (frames without a wanted future are never queued), `test_paper_restart.py` (background resume matches the blocking one and the loop never stalls ≥ 1 s), `test_runtime_children.py` (5), `stockCandles.test.ts` (5), `LearnWatcher.test.tsx` (no stock fetch on load; four after the ask), `ScannerPanel.test.tsx` (disabled message, one request only), `backendStore.test.ts` (timeout, unanswered clock), `BackendWatchdog.test.tsx` (3).
+
+## 3 Dec 2026 — Trade notifications: full plan, SL moves, R and hold time, PAPER / REAL label
+
+Text only: no change to slot logic, exits or real-assist rules. Done at 18:12 IST, after the 16:10 cutoff; the backend was not restarted.
+
+- **Label:** every trade popup (desktop and phone) starts with PAPER or REAL. REAL comes only from the real assist on slots 5 and 7 (`modeOf` in `notify/tradeText.ts`). Everything from the paper engine, slots 5 and 7 included, and the scanner's slot 8, is PAPER. REAL uses 🟢 (entry, gain, SL up) or 🔴 (loss, SL near/hit, 15:10 reminder), ntfy priority 5, and a desktop notification that stays until dismissed. PAPER uses 🔔 and priority 3. PAPER popups go out 1 s after the poll so a REAL one from the same poll arrives first. `POST /api/notify/phone` takes an optional `priority` (1–5, default 4).
+- **Entry:** title "🔔 PAPER · Slot 4 · BUY NIFTY 25550 PE 08 DEC 26", then "Entry · SL (−%) · TP (+%)" and "Risk · Reward (lots × size)". The plan follows the slot's own rule:
+  - a fixed target shows TP and reward;
+  - slots 5/6/7 (`premium_trail_10`) show "TP: none — trail SL +10% per +15%" (the actual rule, not "trail from peak");
+  - REAL adds "Lock +1R at 2R: <price>" when that setting is on;
+  - slot 2 (no rule) shows "SL/TP: none — exits on the opposite signal";
+  - an ATR rule shows the index SL and TP;
+  - a stop-order entry adds "trigger <index level>".
+  - REAL entries use the assist ticket (limit, real lots, max loss); without a ticket they show the slot rule on the paper fill, without lots.
+- **SL move:** "SL moved 128.93 → 141.82 (+0.0R → locked +1R)". These are new for the paper engine's trailing stop (no sound). REAL trail steps and the +1R lock show the same line plus "Move your real SL to …".
+- **Exit:** "Exit 166.05 · stop · −1.0R · net −₹2,794 · 42 min". R uses the slot rule's stop fraction (premium) or the index stop (ATR). REAL exits use the real fill and units, net before charges, and add "Check your real position".
+- Every message is at most three lines (title and up to two body lines).
+
+Tests: `alerts.test.ts` (fixed-target entry with trigger, trailing slot 5 stays PAPER, no-rule slot, SL moves, exit with R and hold), `assistNotify.test.ts` (REAL trailing entry with the lock, REAL fixed target, REAL SL move, REAL exit, PAPER/REAL labels and order, three-line limit), `test_notify_phone.py` (priority).

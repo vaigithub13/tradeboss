@@ -50,6 +50,7 @@ import { paperPosition } from "./LiveTradePanel";
 import {
   bannerParts,
   isRealBannerSlot,
+  R_FRAC,
   bannerText,
   LOCK_KIND,
   liveTitle,
@@ -64,6 +65,9 @@ import {
   type SlState,
 } from "./liveTrade";
 import type { AssistRecord } from "./assist";
+import { entryPlan } from "./alerts";
+import { realEntryMessage, realExitMessage, realNotice, realSlMoveMessage } from "./assistNotify";
+import type { TradeMessage } from "../notify/tradeText";
 
 const PREMIUM_POLL_MS = 2_000;
 
@@ -71,14 +75,21 @@ function asAssist(slot: PaperStatus): AssistSlot {
   return slot as unknown as AssistSlot;
 }
 
-function notify(title: string, body: string): void {
+function notify(msg: TradeMessage): void {
+  const { title, body, priority, mode } = msg;
   try {
-    pushPhone(title, body, `assist:${title}|${body}`);
+    pushPhone(title, body, `assist:${title}|${body}`, priority);
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-    new Notification(title, { body, silent: true });
+    new Notification(title, { body, silent: true, requireInteraction: mode === "REAL" });
   } catch {
     // the sound still plays when the browser blocks notifications
   }
+}
+
+/** The slot rule's stop fraction (the R unit), from the paper status; slot 5's −10% when it is not sent. */
+function stopFracOf(slot: PaperStatus | undefined): number {
+  const rule = (slot as unknown as { exit_rule?: { stop?: number } | null } | undefined)?.exit_rule;
+  return typeof rule?.stop === "number" && rule.stop > 0 ? rule.stop : R_FRAC;
 }
 
 /** Sticky on every tab while a real trade (slot 5 or 7) is open. Clears only after "Closed at" is logged. */
@@ -400,20 +411,30 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
     for (const event of out.events) {
       if (event.kind === "entry") {
         playAssistSound("entry");
-        const label = event.slot === "7" ? "SENSEX" : "NIFTY";
-        notify(`${label} slot ${event.slot} entry`, `${event.contract} — check the ticket`);
+        const signal = (slot.signals ?? []).find((row) => row.decided_at_ms === event.decidedAtMs) as
+          | { order_price?: number | null } | undefined;
+        const trigger = typeof signal?.order_price === "number" ? signal.order_price : null;
+        const lockOn = state.settings.lock_1r_at_2r ?? true;
+        const fallback = entryPlan(slot, {
+          decided_at_ms: event.decidedAtMs ?? 0, side: event.side ?? "", status: "filled", symbol: event.contract,
+          fill_price: event.fillPrice ?? null, order_price: trigger,
+        }, []);
+        const ticketReq = fetchAssistTicket(event.slot, event.decidedAtMs ?? 0);
+        void ticketReq
+          .then((body) => notify(realEntryMessage(event, body.ticket, { lockOn, trigger, fallback })))
+          .catch(() => notify(realEntryMessage(event, null, { lockOn, trigger, fallback })));
         if (entryRef.current || entryQueue.current.length > 0) entryQueue.current.push(event);
         else {
           entryRef.current = { event, ticket: null };
-          void fetchAssistTicket(event.slot, event.decidedAtMs ?? 0)
+          void ticketReq
             .then((body) => setEntry({ event, ticket: body.ticket }))
             .catch(() => setEntry({ event, ticket: null }));
         }
       } else {
         playAssistSound("exit");
-        const label = event.slot === "7" ? "SENSEX" : "NIFTY";
-        notify(`${label} slot ${event.slot} exit`, `${event.contract} · ${event.reason ?? "exit"}. Check your real position.`);
         const key = event.entryAtMs != null ? paperKey(event.slot, event.day ?? state.today, event.entryAtMs) : "";
+        const realRec = stateRef.current?.open.find((row) => row.key === key && row.kind === "taken") ?? null;
+        notify(realExitMessage(event, realRec, stopFracOf(slot)));
         const open = stateRef.current?.open.some((row) => row.key === key) ?? false;
         const pending = entryRef.current?.event.decidedAtMs != null
           && event.entryAtMs != null
@@ -437,7 +458,9 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
       ? { ...raw, real_stop: held, text: `Keep SL at ₹${held.toFixed(2)} (+1R locked; the trail is at ₹${raw.real_stop.toFixed(2)})` }
       : raw;
     playAssistSound("entry");
-    notify(`${next.market} slot ${next.slot}`, next.text);
+    const rec = state?.open.find((row) => row.key === next.key) ?? null;
+    const moved = next.real_stop !== held ? realSlMoveMessage(rec, next.slot, next.contract ?? rec?.contract ?? "", next.real_stop) : null;
+    notify(moved ?? realNotice(next.slot, next.contract ?? "SL", next.text, true));
     setTrail(next);
   }, [state, trail]);
 
@@ -509,10 +532,10 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
       slMemo.current[rec.key] = next;
       if (alert === "near") {
         playAssistSound("exit");
-        notify("SL near", `${rec.contract} LTP ${ltp.toFixed(2)} · SL ${rec.stop.toFixed(2)}`);
+        notify(realNotice(rec.slot, "SL near", `${rec.contract} LTP ${ltp.toFixed(2)} · SL ${rec.stop.toFixed(2)}`));
       } else if (alert === "crossed") {
         playAssistSound("exit");
-        notify("SL hit? Confirm exit", `${rec.contract} LTP ${ltp.toFixed(2)} ≤ SL ${rec.stop.toFixed(2)}`);
+        notify(realNotice(rec.slot, "SL hit? Confirm exit", `${rec.contract} LTP ${ltp.toFixed(2)} ≤ SL ${rec.stop.toFixed(2)}`));
         if (!exitRef.current) {
           setExitEv({
             kind: "exit", slot: rec.slot, day: rec.day, contract: rec.contract ?? "", reason: "stop",
@@ -539,7 +562,8 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
         text: `Move SL to ₹${target.toFixed(2)} (lock +1R)`, kind: LOCK_KIND,
       };
       playAssistSound("entry");
-      notify(`${notice.market} slot ${notice.slot}`, notice.text);
+      notify(realSlMoveMessage(rec, notice.slot, notice.contract ?? "", target)
+        ?? realNotice(notice.slot, notice.contract ?? "SL", notice.text, true));
       setTrail(notice);
       return;
     }
@@ -566,7 +590,7 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
         reminderDay.current = today;
         setReminder(true);
         playAssistSound("exit");
-        notify("15:10 reminder", "An open real trade is still on. Square off before 15:15.");
+        notify(realNotice(null, "15:10 reminder", "An open real trade is still on. Square off before 15:15."));
       }
       const hasStory = (stateRef.current?.running.length ?? 0) > 0;
       if (storyDue(minute) && hasStory && storyDay.current !== today) {
@@ -595,7 +619,7 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
       });
       if (realOpenTrades([{ key: ticket.key, kind: "taken", slot: ticket.slot, day: ticket.day, fill_time: ticket.fill_time, fill_price: fillPrice }]).length > 0) {
         playAssistSound("entry");
-        notify("LIVE TRADE opened", `${ticket.contract ?? ""} · entry ${fillPrice.toFixed(2)}`);
+        notify(realNotice(ticket.slot, "LIVE TRADE opened", `${ticket.contract ?? ""} · entry ${fillPrice.toFixed(2)}`, true));
       }
       showNextEntry();
       if (queuedExit) {

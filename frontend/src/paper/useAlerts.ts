@@ -8,11 +8,13 @@ import { alertNotification, deskAlerts, type AlertMemory, type PaperAlert } from
 import { playAlertSound } from "./sounds";
 
 const POLL_MS = 3000;
+/** PAPER text goes out this long after the poll, so a REAL alert from the same poll (the assist) arrives first. */
+export const PAPER_NOTIFY_DELAY_MS = 1000;
 
 function notify(a: PaperAlert): void {
   try {
-    const { title, body } = alertNotification(a);
-    pushPhone(title, body, `paper:${title}|${body}`);
+    const { title, body, priority } = alertNotification(a);
+    pushPhone(title, body, `paper:${title}|${body}`, priority);
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     new Notification(title, { body, silent: true }); // the panel plays its own sound
   } catch {
@@ -38,8 +40,8 @@ export function usePaperAlerts(): void {
       const out = deskAlerts(memory, state.status.slots, (slot) => settings.slots[slot] !== false);
       memory = out.memory;
       for (const a of out.alerts) {
-        if (settings.soundOn) playAlertSound(a.kind, settings.volume);
-        notify(a);
+        if (settings.soundOn && a.kind !== "sl") playAlertSound(a.kind, settings.volume);
+        window.setTimeout(() => notify(a), PAPER_NOTIFY_DELAY_MS);
       }
     });
   }, []);

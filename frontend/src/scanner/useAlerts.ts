@@ -1,16 +1,17 @@
 import type { ScannerAlert } from "../api/scanner";
 import { pushPhone } from "../notify/phone";
+import { PRIORITY } from "../notify/tradeText";
 import { playAlertSound, unlockAudio } from "../paper/sounds";
 
 function notify(alert: ScannerAlert): void {
   try {
     const title =
       alert.kind === "entry" || alert.kind === "good_signal"
-        ? "Stock Scanner"
+        ? "🔔 PAPER · Slot 8 · Stock Scanner"
         : alert.kind === "exit" || alert.kind === "flat"
-          ? "Stock Scanner exit"
-          : "Stock Scanner";
-    pushPhone(title, alert.message, `scanner:${alert.id}`);
+          ? "🔔 PAPER · Slot 8 · Stock Scanner exit"
+          : "🔔 PAPER · Slot 8 · Stock Scanner";
+    pushPhone(title, alert.message, `scanner:${alert.id}`, PRIORITY.PAPER);
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     new Notification(title, { body: alert.message, silent: true });
   } catch {

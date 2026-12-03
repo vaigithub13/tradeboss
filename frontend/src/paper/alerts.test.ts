@@ -45,12 +45,12 @@ describe("paper alerts: which events sound", () => {
     const before = status();
     const filled = status({ signals: [entry(T)] });
     expect(poll([before, filled])).toEqual([
-      { kind: "entry", slot: "3", action: "BUY", contract: "NIFTY 22500 PE 13 OCT 26", price: 88.75 },
+      expect.objectContaining({ kind: "entry", slot: "3", action: "BUY", contract: "NIFTY 22500 PE 13 OCT 26", price: 88.75 }),
     ]);
     const closed = status({ signals: [entry(T)], trades: [trade(T, T + 3_600_000)] });
     expect(poll([before, filled, closed])).toEqual([
-      { kind: "exit", slot: "3", action: "SELL", contract: "NIFTY 22500 PE 13 OCT 26", price: 123.2,
-        reason: "target", net: 2174.07 },
+      expect.objectContaining({ kind: "exit", slot: "3", action: "SELL", contract: "NIFTY 22500 PE 13 OCT 26", price: 123.2,
+        reason: "target", net: 2174.07, holdMinutes: 60 }),
     ]);
     expect(poll([before, filled, closed, closed])).toEqual([]); // already seen
     // both inside one poll: the entry sounds first
@@ -113,11 +113,66 @@ describe("paper alerts: which events sound", () => {
 });
 
 describe("paper alert notifications", () => {
-  it("entry: slot, BUY, contract and price; exit: also the reason and net", () => {
-    expect(alertNotification({ kind: "entry", slot: "3", action: "BUY", contract: "NIFTY 22500 PE 13 OCT 26", price: 88.75 }))
-      .toEqual({ title: "Slot 3 · BUY NIFTY 22500 PE 13 OCT 26", body: "Entry @ 88.75" });
-    expect(alertNotification({ kind: "exit", slot: "4", action: "SELL", contract: "NIFTY 22500 PE 13 OCT 26",
-      price: 66.8, reason: "stop", net: -1084.95 }))
-      .toEqual({ title: "Slot 4 · SELL NIFTY 22500 PE 13 OCT 26", body: "Exit @ 66.80 · stop · net −₹1,084.95" });
+  const C = "NIFTY 25550 PE 08 DEC 26";
+  const at = T;
+  const premium12 = { kind: "premium", stop: 0.2, target: 0.4 };
+  const trail10 = { kind: "premium", stop: 0.1, target: 50, trail_every: 0.15, trail_by: 0.1 };
+  const pos = (entryPrice: number, levels: object) => ({
+    symbol: C, direction: "SHORT", lots: 1, units: 65, lot_size: 65, entry: { price: entryPrice, at_ms: at }, levels, source: "live",
+  });
+  const sig = (fill: number, orderPrice?: number) => ({ ...entry(at, { symbol: C }), fill_price: fill, order_price: orderPrice });
+
+  it("entry for a fixed-target slot: PAPER, the full plan, risk and reward, the index trigger", () => {
+    const st = status({ slot: "4", exit_rule: premium12, position: pos(143.25, { premium_stop: 114.6, premium_target: 200.55 }) as never });
+    const [a] = poll([status({ slot: "4", exit_rule: premium12 }), { ...st, signals: [sig(143.25, 25480.5)] as never }]);
+    const msg = alertNotification(a!);
+    expect(msg.title).toBe("🔔 PAPER · Slot 4 · BUY NIFTY 25550 PE 08 DEC 26");
+    expect(msg.body).toBe(
+      "Entry 143.25 · SL 114.60 (−20%) · TP 200.55 (+40%)\nRisk ₹1,862 · Reward ₹3,725 (1 lot × 65) · trigger 25,480.50",
+    );
+    expect(msg.mode).toBe("PAPER");
+    expect(msg.priority).toBe(3);
+  });
+
+  it("entry for a trailing slot without a target: SL and the trail rule, no TP; never REAL even on slot 5", () => {
+    const st = status({ slot: "5", exit_rule: trail10, position: pos(143.25, { premium_stop: 128.93, premium_target: 7305.75 }) as never });
+    const [a] = poll([status({ slot: "5", exit_rule: trail10 }), { ...st, signals: [sig(143.25)] as never }]);
+    const msg = alertNotification(a!);
+    expect(msg.title).toBe("🔔 PAPER · Slot 5 · BUY NIFTY 25550 PE 08 DEC 26");
+    expect(msg.body).toBe("Entry 143.25 · SL 128.93 (−10%) · TP: none — trail SL +10% per +15%\nRisk ₹931 (1 lot × 65)");
+    expect(msg.mode).toBe("PAPER");
+  });
+
+  it("a slot without an exit rule says it exits on the opposite signal", () => {
+    const st = status({ slot: "2", exit_rule: null, position: pos(90, {}) as never });
+    const [a] = poll([status({ slot: "2" }), { ...st, signals: [sig(90)] as never }]);
+    expect(alertNotification(a!).body).toBe("Entry 90.00 · SL/TP: none — exits on the opposite signal\n1 lot × 65");
+  });
+
+  it("a trailing stop move on the open paper position: SL moved, in R", () => {
+    const at1 = status({ slot: "6", exit_rule: trail10, position: pos(128.93, { premium_stop: 116.04 }) as never, signals: [sig(128.93)] });
+    const at2 = { ...at1, position: pos(128.93, { premium_stop: 128.93 }) as never };
+    const at3 = { ...at1, position: pos(128.93, { premium_stop: 141.82 }) as never };
+    const moves = poll([status({ slot: "6", exit_rule: trail10 }), at1, at2, at3]);
+    expect(moves.map((m) => m.kind)).toEqual(["sl"]);
+    expect(alertNotification(moves[0]!)).toMatchObject({
+      title: "🔔 PAPER · Slot 6 · SL NIFTY 25550 PE 08 DEC 26",
+      body: "SL moved 128.93 → 141.82 (+0.0R → locked +1R)",
+    });
+    expect(poll([status({ slot: "6", exit_rule: trail10 }), at1, at2]).map((m) => alertNotification(m).body))
+      .toEqual(["SL moved 116.04 → 128.93 (−1.0R → +0.0R)"]);
+  });
+
+  it("exit: price, reason, R multiple, net and hold time", () => {
+    const t = {
+      symbol: C, entry_at_ms: at, exit_at_ms: at + 42 * 60_000, entry_price: 184.5, exit_price: 166.05, exit_reason: "premium_stop",
+      net: -2794.4, source: "live", lots: 1, units: 65,
+    };
+    const open = status({ slot: "5", exit_rule: trail10, signals: [sig(184.5)] });
+    const [a] = poll([status({ slot: "5", exit_rule: trail10 }), open, { ...open, trades: [t] as never }]);
+    expect(alertNotification(a!)).toMatchObject({
+      title: "🔔 PAPER · Slot 5 · SELL NIFTY 25550 PE 08 DEC 26",
+      body: "Exit 166.05 · stop · −1.0R · net −₹2,794 · 42 min",
+    });
   });
 });

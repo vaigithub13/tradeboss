@@ -27,11 +27,13 @@ class PhoneAlert(BaseModel):
     title: str = Field(..., max_length=200)
     body: str = Field("", max_length=1000)
     key: str | None = Field(None, max_length=300)
+    #: ntfy priority 1-5: REAL trades send 5, PAPER 3; other popups keep 4
+    priority: int = Field(4, ge=1, le=5)
 
 
-def _send(server: str, topic: str, title: str, body: str) -> None:
+def _send(server: str, topic: str, title: str, body: str, priority: int = 4) -> None:
     payload = json.dumps({"topic": topic, "title": title, "message": body or title,
-                          "priority": 4, "tags": ["bell"]}).encode()
+                          "priority": priority, "tags": ["bell"]}).encode()
     req = urllib.request.Request(server.rstrip("/"), data=payload, method="POST",
                                  headers={"Content-Type": "application/json"})
     try:
@@ -59,6 +61,6 @@ def phone_alert(alert: PhoneAlert) -> dict:
         return {"sent": False, "reason": "phone alerts are off (PHONE_ALERT_TOPIC not set)"}
     if not _first_time(alert.key or f"{alert.title}|{alert.body}", time.time()):
         return {"sent": False, "reason": "duplicate"}
-    threading.Thread(target=_send, args=(settings.phone_alert_server, topic, alert.title, alert.body),
+    threading.Thread(target=_send, args=(settings.phone_alert_server, topic, alert.title, alert.body, alert.priority),
                      daemon=True).start()
     return {"sent": True}
