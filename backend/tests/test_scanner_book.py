@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.live.spreads.keys import compose_keys
@@ -210,7 +211,10 @@ def test_scanner_keys_are_appended_after_options() -> None:
     assert keys[52:] == stocks
 
 
-def test_rank_staleness_and_http_roundtrip(tmp_path: Path) -> None:
+def test_rank_staleness_and_http_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "scanner_enabled", True)
     assert ranking_is_stale(tmp_path / "missing.json", date(2026, 1, 7))
     symbols = {"INFY": _trend_tape()}
 
@@ -224,6 +228,28 @@ def test_rank_staleness_and_http_roundtrip(tmp_path: Path) -> None:
     finally:
         if getattr(app.state, "scanner", None) is service:
             del app.state.scanner
+
+
+def test_scanner_disabled_by_config_starts_nothing_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SCANNER_ENABLED=false (the default): no scanner service or loop at startup, the tab's snapshot says
+    "Scanner disabled (config)", every other scanner route answers 503, and the feed gets no stock keys."""
+    from app.config import settings
+    from app.live.service import build_service
+
+    assert type(settings).model_fields["scanner_enabled"].default is False
+    monkeypatch.setattr(settings, "scanner_enabled", False)
+    if hasattr(app.state, "scanner"):
+        monkeypatch.delattr(app.state, "scanner")
+    with TestClient(app) as client:
+        assert getattr(app.state, "scanner", None) is None
+        assert client.get("/api/scanner/snapshot").json() == {"enabled": False, "message": "Scanner disabled (config)"}
+        for method, path in (("get", "/api/scanner/status"), ("post", "/api/scanner/scan"),
+                             ("get", "/api/scanner/settings"), ("get", "/api/scanner/universes")):
+            res = getattr(client, method)(path)
+            assert res.status_code == 503
+            assert res.json()["detail"] == "Scanner disabled (config)"
+        assert getattr(app.state, "scanner", None) is None  # a route never builds the service either
+    assert getattr(build_service(), "scanner_key_source", None) is None
 
 
 def _http(_marker: object) -> None:

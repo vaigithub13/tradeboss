@@ -2726,3 +2726,35 @@ UI only; no paper, real-assist or order changes. Done at 00:00 IST, outside mark
 - Learn still never changes the tab title (`titleGuard.test.ts`).
 
 Tests: `watchCards.test.ts` (8: merge, keep apart, outcomes and 10-minute hide, mixed results, union, win rate, header, chime differs from the assist sound) and `LearnWatcher.test.tsx` (6: card has no trade controls or title change, resolve then hide, win rates, silent by default and chime once when on, hide on ×, watcher fills the store).
+
+## 3 Dec 2026 — Lighter session backend: scanner off, stock-candle cap, background resume, worker sweeps, frozen watchdog
+
+Done at 16:42–17:30 IST, after the 16:10 cutoff. The session backend was not restarted (it takes effect at the next `npm run session`). Paper slots 2/4/5/6/7, real assist and the Nifty/SENSEX feed logic are unchanged.
+
+**Why:** the 3 Dec session backend froze at 11:53. It used 75–95% CPU and 415 MB from then on, and `/api/health` did not answer within 5 s. The last stall dump in `data/logs/loop-stalls.log` shows the scan worker, the similar-days catch-up, the live futures-VWAP update and two `/api/symbols` requests all busy in `CandleStore.symbols()`. Every `meta()` or base-file lookup globbed all 96 candle folders, so one futures-VWAP refresh did about 9,000 globs while holding the GIL. A mid-day restart also took about 4 minutes before the port answered (11:42 → 11:46:44), because the paper catch-up ran before serving.
+
+- **`SCANNER_ENABLED=false` (new default).** There is no scanner service, scan worker process, 5-minute scan loop or weekly ranking kick-off, and no stock keys go on the feed. `/api/scanner/snapshot` returns `{"enabled": false, "message": "Scanner disabled (config)"}`, which the Stock Scanner tab shows before it stops polling. Every other scanner route answers 503. Slot 8 stays off.
+- **Stock candles:** `/api/candles` is async. Its read and JSON encoding run in a worker thread, and `NSE_EQ_*` reads go through their own 2-thread pool, so a burst waits there and never fills the shared pool. `/api/health` is `async` and answered on the loop. `CandleStore` checks the one symbol folder (with the same path-traversal guard), and the futures-VWAP volume scan skips stock folders. Measured CPU: `/api/symbols` went from 991 to 554 ms, one futures-VWAP volume load from 419 to 156 ms, and a stock base-file lookup from 2.48 to 0.02 ms.
+- **Learn Heavyweights and Big trades load only on click.** Heavyweights used to load on page load, at every 5m candle, and on every replay step, both in the Learn tab and in the always-mounted watcher. Now `learnWatchStore.heavyOn` is set only by the Heavyweights or "Check now" button, and it is never persisted. `learn/stockCandles.ts` caches the candles: a live day is keyed by the latest Nifty 5m candle, and a replayed past day is fetched once and cut at the cursor. It allows at most 2 stock requests in flight. Big trades was already off until clicked.
+- **Tick recorder is kept; it is light.** On today's 74,199 real frames it cost 3.5 µs per frame on the feed thread, about 0.5 s CPU over 2 h 53 min (under 0.1% of one core), with no drops. Frames without a wanted future (57,563 of them) are now dropped before the queue. `TICK_RECORDER_ENABLED=false` turns it off.
+- **Workers:** on shutdown, the scanner Time Machine pool, the similar-days pool and the scan pool shut down, then every child process gets TERM, and KILL after 3 s (`app/runtime/children.py`; also registered with `atexit`). On startup, a background thread stops orphaned TradeBoss workers (parent gone, our venv's multiprocessing/Pine worker, or the Learn review's Node bundle). A live backend's workers are never touched.
+- **The port answers immediately:** the paper resume runs in the background (`PaperRunner.resume_if_running_async`). The catch-up runs in a worker thread while the runner is `starting`, then the frames recorded meanwhile are replayed on the loop. The result is the same as the blocking resume (checked against the 5 Oct recording).
+- **Watchdog:** health checks time out after 10 s. If a check has gone unanswered for 30 s during 09:15–15:30 IST on a weekday, every tab shows a red "BACKEND FROZEN — restart" banner and plays a two-tone siren, repeated every 30 s (`components/BackendWatchdog.tsx`). The tab that polls shares the result with other tabs over a BroadcastChannel. The siren needs audio already unlocked by a click (any sound toggle).
+- **Test hygiene:** a `TestClient` lifespan used to write, and then delete, the real `data/live-state/backend.ownership`. Under test it now goes to a temp file.
+
+**Before/after measurements** (in-process bench on cloned data, no port, no token; idle 40 s, then a 60 s simulated session: today's recorded frames at their real pace, three tabs loading the Learn heavyweights every 10 s, a futures-VWAP refresh every 5 s, and in the before run the 11:50 scan as the scheduler runs it):
+
+| | before | after |
+|---|---|---|
+| idle RSS avg / peak (process + children) | 363 / 598 MB | 304 / 466 MB |
+| idle CPU avg | 34.5% | 25.5% |
+| idle health p95 / max | 136 / 262 ms | 32 / 78 ms |
+| session RSS avg / peak | 470 / 805 MB | 443 / 613 MB |
+| session CPU avg | 87.8% | 62.6% |
+| session child processes (max) | 2 | 0 |
+| session health p95 / max | 147 / 199 ms | 30 / 37 ms |
+| children left after shutdown | 1 (resource tracker) | 0 |
+
+Idle CPU in both runs is mostly the startup catch-up of the background jobs (similar-days predictions, Learn review), which run the same in both versions. In the bench, the backend has no token, so the feed's subscription and tick-recorder paths are measured separately.
+
+Tests: `test_scanner_book.py` (disabled: no service, snapshot message, 503s, no stock keys), `test_candles_api.py` (six stock requests: peak 2 in flight while health and index candles still answer; symbol path guard), `test_live_ticks.py` (frames without a wanted future are never queued), `test_paper_restart.py` (background resume matches the blocking one and the loop never stalls ≥ 1 s), `test_runtime_children.py` (5), `stockCandles.test.ts` (5), `LearnWatcher.test.tsx` (no stock fetch on load; four after the ask), `ScannerPanel.test.tsx` (disabled message, one request only), `backendStore.test.ts` (timeout, unanswered clock), `BackendWatchdog.test.tsx` (3).

@@ -133,10 +133,25 @@ def test_offer_never_blocks_or_raises_when_the_queue_is_full(tmp_path: Path) -> 
     rec.set_keys({FUT: "NIFTY"})
     rec._thread = object()  # type: ignore[assignment]  # noqa: SLF001 - a worker that never drains
     t0 = time.monotonic()
+    frame = b"x" * 50 + FUT.encode() + b"x" * 50
     for _ in range(1000):
-        rec.offer(b"x" * 100, 1)
+        rec.offer(frame, 1)
     assert time.monotonic() - t0 < 0.5
     assert rec.stats.dropped == 998
+    rec._thread = None  # noqa: SLF001
+
+
+def test_frames_without_a_wanted_future_are_never_queued(tmp_path: Path) -> None:
+    """Stock and option frames are dropped on the feed thread with a byte search: nothing is queued or parsed."""
+    rec = FuturesTickRecorder(tmp_path, max_queue=10)
+    rec.set_keys({FUT: "NIFTY"})
+    rec._thread = object()  # type: ignore[assignment]  # noqa: SLF001 - a worker that never drains
+    for _ in range(100):
+        rec.offer(b"NSE_EQ|INE002A01018 and other keys" * 20, 1)
+    assert rec._q.qsize() == 0  # noqa: SLF001
+    assert rec.stats.skipped == 100 and rec.stats.dropped == 0
+    rec.offer(b"..." + FUT.encode() + b"...", 1)
+    assert rec._q.qsize() == 1  # noqa: SLF001
     rec._thread = None  # noqa: SLF001
 
 

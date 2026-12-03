@@ -136,3 +136,43 @@ def test_a_restart_after_the_session_ended_still_saves_the_end_of_day_check(tmp_
     saved = load_day(tmp_path, DAY5)
     assert saved["eod_check"]["live_signals"] == 4 and saved["state"] == "stopped"
     assert saved["signals"] == first.session.signals  # the restored day is saved unchanged
+
+
+def test_the_background_resume_matches_and_never_blocks_the_loop(tmp_path) -> None:
+    """The restart resume used at startup (`resume_if_running_async`): the catch-up runs in a worker thread, the
+    runner is `starting` meanwhile, the event loop keeps answering, and the result equals the blocking resume."""
+    import asyncio
+    import time
+
+    full = _uninterrupted()
+    cut_s = _cut_inside_an_open_position(full)
+
+    def factory(vix: VixSeries):
+        return lambda day, strategy, params: _session(day, vix)
+
+    vix1 = VixSeries()
+    first = PaperRunner(tmp_path, factory(vix1),
+                        catch_up=lambda s, d: replay_into(s, _path(), on_vix=vix1.add, until_ms=cut_s * 1000))
+    first.start(DAY5, "log_xz", {})
+
+    vix2 = VixSeries()
+    second = PaperRunner(tmp_path, factory(vix2),
+                         catch_up=lambda s, d: replay_into(s, _path(), on_vix=vix2.add))
+
+    async def go() -> tuple[bool, list[str], float]:
+        seen: list[str] = []
+        worst = 0.0
+        task = asyncio.create_task(second.resume_if_running_async(DAY5))
+        while not task.done():
+            t = time.perf_counter()
+            await asyncio.sleep(0.01)
+            worst = max(worst, time.perf_counter() - t)
+            seen.append(second.state)
+        return await task, seen, worst
+
+    resumed, seen, worst = asyncio.run(go())
+    assert resumed is True
+    assert "starting" in seen  # feed events are ignored while it catches up
+    assert worst < 1.0, f"the loop stalled {worst:.2f}s during the resume"
+    second.finish_day()
+    assert _outcome(second.session) == _outcome(full)

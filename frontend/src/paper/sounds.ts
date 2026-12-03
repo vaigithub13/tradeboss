@@ -148,3 +148,15 @@ export function learnChimePlan(): Tone[] {
 export function playLearnChime(volume = 0.4): void {
   playPlan(learnChimePlan(), volume);
 }
+
+/** BACKEND FROZEN: a two-tone siren (high/low square, four times). Nothing else in the app sounds like it. */
+export function frozenAlarmPlan(): Tone[] {
+  return [0, 0.5, 1, 1.5].flatMap((at) => [
+    { at, freq: 988, dur: 0.22, gain: 0.85, type: "square" as const },
+    { at: at + 0.25, freq: 494, dur: 0.22, gain: 0.85, type: "square" as const },
+  ]);
+}
+
+export function playFrozenAlarm(volume = 0.9): void {
+  playPlan(frozenAlarmPlan(), volume);
+}

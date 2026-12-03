@@ -10,6 +10,7 @@ import { audioReady, playLearnChime, unlockAudio } from "../paper/sounds";
 import { useLearnWatchStore } from "../store/learnWatchStore";
 import { FRESH } from "./alerts";
 import { COMPONENTS, type ComponentBars } from "./components";
+import { loadStockCandles } from "./stockCandles";
 import { loadSignalSummary } from "./signalLog";
 import type { WatchSignal } from "./signals";
 import type { LearnBar } from "./structure";
@@ -48,15 +49,13 @@ async function fetch5m(symbol: string, signal: AbortSignal): Promise<LearnBar[]>
   return toBars(page.candles);
 }
 
-async function fetchComponents(signal: AbortSignal): Promise<ComponentBars | undefined> {
+/** The heavyweights for CMP, only once the user has asked for them (never on page load); shared cache with the
+ * Learn tab, so the two never fetch the same candles twice. */
+async function fetchComponents(niftyLast: number): Promise<ComponentBars | undefined> {
+  const { heavyOn, heavyTick } = useLearnWatchStore.getState();
+  if (!heavyOn) return undefined;
   try {
-    const entries = await Promise.all(
-      COMPONENTS.map(async (c) => {
-        const page = await fetchCandles({ symbol: c.symbol, timeframe: "5m", sessions: ["normal"], limit: 800 }, signal);
-        return [c.id, page.candles.map((x) => ({ time: x.time, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume }))] as const;
-      }),
-    );
-    return Object.fromEntries(entries);
+    return await loadStockCandles(COMPONENTS, { cursor: null, liveMark: niftyLast, refresh: heavyTick, now: Math.floor(Date.now() / 1000) });
   } catch {
     return undefined;
   }
@@ -108,15 +107,17 @@ export function LearnWatcher({ pollMs }: { pollMs?: number } = {}) {
     const ac = new AbortController();
     let timer: number | undefined;
     let comps: ComponentBars | undefined;
-    let compsFor = 0;
+    let compsFor = "";
     const tick = async () => {
       try {
         const now = Math.floor(Date.now() / 1000);
         const series = await Promise.all(WATCH_SYMBOLS.map((symbol) => fetch5m(symbol, ac.signal).catch(() => [] as LearnBar[])));
         const niftyLast = series[0]?.at(-1)?.time ?? 0;
-        if (niftyLast !== compsFor) {
-          comps = await fetchComponents(ac.signal);
-          compsFor = niftyLast;
+        const { heavyOn, heavyTick } = useLearnWatchStore.getState();
+        const compsKey = heavyOn ? `${niftyLast}|${heavyTick}` : "off";
+        if (compsKey !== compsFor) {
+          comps = await fetchComponents(niftyLast);
+          compsFor = compsKey;
         }
         if (ac.signal.aborted) return;
         const job: WatchJob = {

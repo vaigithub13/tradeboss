@@ -83,6 +83,19 @@ class PaperDesk:
                 continue
         return resumed
 
+    async def resume_if_running_async(self, day: date) -> bool:
+        """The restart resume without blocking the server: one slot at a time (each catch-up reads the day's
+        recording), each in a worker thread. A slot that fails is logged and skipped."""
+        resumed = False
+        for slot, r in self.runners.items():
+            try:
+                resumed = await r.resume_if_running_async(day) or resumed
+            except PaperError:
+                continue
+            except Exception:  # noqa: BLE001 - one slot must not stop the others
+                log.exception("paper slot %s not resumed", slot)
+        return resumed
+
     def _each(self, what: str, call: Callable[[PaperRunner], Any]) -> None:
         """Run `call` on every slot. A slot that fails is logged and skipped: the other slot and the feed go on."""
         for slot, r in self.runners.items():

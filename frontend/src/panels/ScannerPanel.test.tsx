@@ -141,4 +141,19 @@ describe("Stock Scanner tab", () => {
     expect(fetchScannerSnapshot).not.toHaveBeenCalled();
     spy.mockRestore();
   });
+
+  it("shows Scanner disabled (config) and stops polling when the backend has the scanner off", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(fetchScannerSnapshot).mockReset();
+      vi.mocked(fetchScannerSnapshot).mockResolvedValue({ enabled: false, message: "Scanner disabled (config)" });
+      render(<ScannerPanel />);
+      expect((await screen.findByTestId("scanner-disabled")).textContent).toBe("Scanner disabled (config)");
+      expect(screen.queryByTestId("scanner-scan-now")).toBeNull();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchScannerSnapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -75,6 +75,21 @@ def _no_startup_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _ownership_file_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The app's startup writes, and its shutdown deletes, the backend ownership file. Under test that file is a
+    temp one: a TestClient must never remove the real data/live-state/backend.ownership of a running backend."""
+    import app.ownership as ownership
+    from app.config import settings
+
+    target = tmp_path_factory.mktemp("ownership") / ownership.FILE_NAME
+    real_dir = settings.live_state_dir.resolve()
+    real = ownership.path_for
+    monkeypatch.setattr(
+        ownership, "path_for", lambda state_dir: target if Path(state_dir).resolve() == real_dir else real(state_dir)
+    )
+
+
+@pytest.fixture(autouse=True)
 def _forbid_writes_to_real_data(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail fast if a test mutates the real data/ tree (backtests.sqlite under data/).
 

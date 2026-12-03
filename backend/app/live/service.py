@@ -240,7 +240,9 @@ class LiveService:
         self._tasks = [asyncio.create_task(self.hub.run(), name="live-hub")]  # status works even when the feed is off
         if not self.enabled:
             return
-        self._resume_paper()
+        # The server answers at once: the paper catch-up (it replays the day's recording) runs in the background.
+        self._resume_expiry_slot()
+        self._tasks.append(asyncio.create_task(self._resume_paper_async(), name="paper-resume"))
         if self.ticks is not None:
             self.ticks.start()
         self.refresh_subscriptions()
@@ -381,6 +383,20 @@ class LiveService:
                 log.info("resumed the paper strategy for today from its day file")
         except PaperError as exc:
             log.warning("paper strategy not resumed: %s", exc)
+        self._resume_expiry_slot()
+
+    async def _resume_paper_async(self) -> None:
+        """`_resume_paper` without holding up the start: each slot's catch-up runs in a worker thread."""
+        try:
+            if await self.paper.resume_if_running_async(ist_date(self.now_ms())):
+                log.info("resumed the paper strategy for today from its day file (background catch-up done)")
+        except PaperError as exc:
+            log.warning("paper strategy not resumed: %s", exc)
+        except Exception:  # noqa: BLE001 - the feed goes on
+            log.exception("paper resume failed")
+
+    def _resume_expiry_slot(self) -> None:
+        """Slot 9 only reads its day file: cheap, so it stays on the start path."""
         try:
             if self.expiry_slot.resume(ist_date(self.now_ms())):
                 log.info("resumed expiry straddle slot 9 from its day file")
@@ -899,7 +915,8 @@ def build_service() -> LiveService:
     )
     enabled = settings.live_feed_enabled and settings.upstox_token_value() is not None
     service = LiveService(cfg, get_store(), client_factory=make_client, enabled=enabled)
-    from app.scanner.service import scanner_live_keys
+    if settings.scanner_enabled:  # off: no stock keys on the feed, only the index/options desk
+        from app.scanner.service import scanner_live_keys
 
-    service.scanner_key_source = scanner_live_keys
+        service.scanner_key_source = scanner_live_keys
     return service

@@ -312,6 +312,35 @@ class PaperRunner:
         self.start(day, saved["requested_strategy"], saved["requested_params"], start_source=source)
         return True
 
+    async def resume_if_running_async(self, day: date) -> bool:
+        """`resume_if_running` for a restart that is already serving: the warm-up and the catch-up on the day's
+        recording run in a worker thread while the feed goes on (the runner is `starting`, so feed events are
+        ignored and a Start is refused); then, on the loop, the frames recorded meanwhile are replayed and the
+        session goes live. The result is the same as the blocking path: it is never turned into a replay."""
+        saved = await asyncio.to_thread(load_day, self.directory, day)
+        if saved is None or self.state in ("running", "starting"):
+            return False
+        if saved.get("state") != "running":
+            self._load_ended(day)
+            return False
+        source = saved.get("start_source") if saved.get("start_source") in ("auto", "hand") else "hand"
+        before = self.state
+        self.state = "starting"
+        try:
+            prepared = await asyncio.to_thread(
+                self._prepare, day, saved["requested_strategy"], saved["requested_params"], None, source
+            )
+        except BaseException:
+            self.state = before
+            raise
+        try:
+            self._activate(prepared)
+        except BaseException:
+            if self.state == "starting":
+                self.state = before
+            raise
+        return True
+
     def stop(self, now_ms: int, reason: str = "stopped") -> None:
         if self.state != "running" or self.session is None:
             raise NotRunning("no strategy is running")

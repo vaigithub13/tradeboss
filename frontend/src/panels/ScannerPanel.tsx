@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   fetchScannerSettings,
@@ -61,11 +61,19 @@ export function ScannerPanel() {
   const [drawer, setDrawer] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [disabled, setDisabled] = useState<string | null>(null);
+  const disabledRef = useRef(false);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (disabledRef.current) return; // the backend's scanner is off: no more polling
     try {
       const snap = await fetchScannerSnapshot(signal);
+      if ("enabled" in snap) {
+        disabledRef.current = true;
+        setDisabled(snap.message || "Scanner disabled (config)");
+        return;
+      }
       setStatus(snap.status);
       setSignals(snap.signals);
       setHeat(snap.heatmap);
@@ -87,7 +95,13 @@ export function ScannerPanel() {
     const start = () => {
       if (document.visibilityState === "hidden") return;
       void load(ac.signal);
-      timer = window.setInterval(() => void load(), 12000);
+      timer = window.setInterval(() => {
+        if (disabledRef.current) {
+          window.clearInterval(timer);
+          return;
+        }
+        void load();
+      }, 12000);
     };
     const onVis = () => {
       window.clearInterval(timer);
@@ -136,6 +150,14 @@ export function ScannerPanel() {
     await saveScannerSettings({ universe });
     await load();
   };
+
+  if (disabled) {
+    return (
+      <div className="flex h-full items-center justify-center bg-[#070a0f] text-sm text-white/60" data-testid="scanner-pane">
+        <p data-testid="scanner-disabled">{disabled}</p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-col bg-[#070a0f] text-white" data-testid="scanner-pane">

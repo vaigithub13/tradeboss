@@ -29,6 +29,11 @@ interface LearnWatchState {
   dismiss: (cardKey: string) => void;
   setSummary: (summary: SignalsSummary | null) => void;
   setChime: (on: boolean) => void;
+  /** Nifty heavyweights (CMP): their stock candles load only after the user asks (Heavyweights / Check now).
+   * Not persisted: every page load starts with them off. `heavyTick` counts the asks ("Check now" refetches). */
+  heavyOn: boolean;
+  heavyTick: number;
+  askHeavy: () => void;
 }
 
 export const useLearnWatchStore = create<LearnWatchState>((set, get) => ({
@@ -37,6 +42,9 @@ export const useLearnWatchStore = create<LearnWatchState>((set, get) => ({
   dismissed: [],
   summary: null,
   chime: loadChime(),
+  heavyOn: false,
+  heavyTick: 0,
+  askHeavy: () => set({ heavyOn: true, heavyTick: get().heavyTick + 1 }),
   setSource: (key, signals, nowS = Math.floor(Date.now() / 1000)) => {
     const seen = { ...get().seenResolved };
     for (const s of signals) if (s.status !== "open" && seen[s.id] == null) seen[s.id] = nowS;

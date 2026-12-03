@@ -45,3 +45,11 @@ def days_job(spec: dict) -> dict:
         at=spec.get("at") or "10:15",
         as_of=spec.get("as_of"),
     )
+
+
+def shutdown() -> None:
+    """App shutdown: stop the query worker so it does not outlive the backend."""
+    global _pool
+    p, _pool = _pool, None
+    if p is not None:
+        p.shutdown(wait=False, cancel_futures=True)

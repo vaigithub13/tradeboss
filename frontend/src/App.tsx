@@ -51,6 +51,7 @@ import { gexLevels, gexSummary } from "./chart/gex";
 import { OptionsTab } from "./options/OptionsTab";
 import { SensexPanel } from "./panels/SensexPanel";
 import { ScannerPanel } from "./panels/ScannerPanel";
+import { BackendWatchdog } from "./components/BackendWatchdog";
 import { holdLeader } from "./api/sharedPoll";
 import { ChartScopeProvider, NIFTY_SCOPE } from "./store/chartScope";
 import { useSensexChartStore } from "./store/chartStore";
@@ -430,6 +431,7 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col">
+      <BackendWatchdog />
       <AssistHost onOpenLiveTrade={() => setView("chart")} />
       <LearnWatcher />
       {(mainView === "chart" || mainView === "learn") && <LearnCards />}

@@ -40,6 +40,13 @@ IST = ZoneInfo("Asia/Kolkata")
 log = logging.getLogger("app.startup")
 
 
+def _production() -> bool:
+    """Background clocks, the loop-lag probe and the worker sweeps stay off under pytest."""
+    import sys
+
+    return "pytest" not in sys.modules and "PYTEST_CURRENTTEST" not in os.environ
+
+
 def _startup_snapshot() -> None:
     try:
         result = take_snapshot(settings.instruments_dir)
@@ -67,6 +74,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         log.info("backend started (pid %d)", os.getpid())
     own = write_ownership(own_path)
     log.info("backend ownership %s (pid %d, started_on %s)", own_path, own.pid, own.started_on)
+    production = _production()
+    if production:
+        import atexit
+
+        from app.runtime.children import kill_children, kill_stale_workers
+
+        # workers an earlier backend left behind; off the start path, so the port answers at once
+        threading.Thread(target=kill_stale_workers, name="stale-worker-sweep", daemon=True).start()
+        atexit.register(kill_children, 1.0)  # also when a second Ctrl+C skips the shutdown below
     if settings.snapshot_on_startup and snapshot_due(settings.instruments_dir):
         threading.Thread(target=_startup_snapshot, daemon=True).start()
     live = None
@@ -83,35 +99,39 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         gex = build_scheduler()
         await gex.start()
     scanner_task = None
-    from app.routes.candles import get_store
-    from app.scanner.service import ScannerService, kickoff_rank_if_stale, scanner_loop, scheduler_wanted
-
-    if getattr(_app.state, "scanner", None) is None:
-        _app.state.scanner = ScannerService(
-            settings.data_dir / "scanner",
-            store=get_store(),
-            instruments_dir=settings.instruments_dir,
-        )
-    if live is not None and getattr(live, "scanner_key_source", None) is None:
-        from app.scanner.service import scanner_live_keys
-
-        live.scanner_key_source = scanner_live_keys
     lag_task = None
-    if scheduler_wanted():
+    if production:
         from app.runtime.lag import loop_lag_probe
 
-        loop = asyncio.get_running_loop()
-
-        def _notify_scan() -> None:
-            hub = getattr(live, "hub", None) if live is not None else None
-            if hub is None:
-                return
-            loop.call_soon_threadsafe(lambda: asyncio.create_task(hub.broadcast_event({"type": "scanner", "event": "scan"})))
-
-        _app.state.scanner.on_scan_done = _notify_scan
-        scanner_task = asyncio.create_task(scanner_loop(_app.state.scanner))
         lag_task = asyncio.create_task(loop_lag_probe(stall_file=settings.data_dir / "logs" / "loop-stalls.log"))
-        kickoff_rank_if_stale(_app.state.scanner)
+    if settings.scanner_enabled:
+        from app.routes.candles import get_store
+        from app.scanner.service import ScannerService, kickoff_rank_if_stale, scanner_loop, scheduler_wanted
+
+        if getattr(_app.state, "scanner", None) is None:
+            _app.state.scanner = ScannerService(
+                settings.data_dir / "scanner",
+                store=get_store(),
+                instruments_dir=settings.instruments_dir,
+            )
+        if live is not None and getattr(live, "scanner_key_source", None) is None:
+            from app.scanner.service import scanner_live_keys
+
+            live.scanner_key_source = scanner_live_keys
+        if scheduler_wanted():
+            loop = asyncio.get_running_loop()
+
+            def _notify_scan() -> None:
+                hub = getattr(live, "hub", None) if live is not None else None
+                if hub is None:
+                    return
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(hub.broadcast_event({"type": "scanner", "event": "scan"})))
+
+            _app.state.scanner.on_scan_done = _notify_scan
+            scanner_task = asyncio.create_task(scanner_loop(_app.state.scanner))
+            kickoff_rank_if_stale(_app.state.scanner)
+    else:
+        log.info("stock scanner disabled (SCANNER_ENABLED=false): no scan worker, no scan loop, slot 8 off")
     prediction_schedule = None
     learn_signal_schedule = None
     options_rec = None
@@ -154,8 +174,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if learn_signal_schedule is not None:
             learn_signal_schedule.stop()
         from app.scanner.service import shutdown_scan_process
+        from app.similar.worker import shutdown as shutdown_similar
 
+        scanner = getattr(_app.state, "scanner", None)
+        if scanner is not None and hasattr(scanner, "shutdown"):
+            scanner.shutdown()
+        shutdown_similar()
         await asyncio.to_thread(shutdown_scan_process)
+        if production:
+            from app.runtime.children import kill_children
+
+            await asyncio.to_thread(kill_children)
         clear(own_path)
 
 
@@ -199,7 +228,8 @@ class HealthResponse(BaseModel):
 
 
 @app.get("/api/health", response_model=HealthResponse)
-def health() -> HealthResponse:
+async def health() -> HealthResponse:
+    """Answered on the event loop itself, never queued behind the worker threads (candles, backtests)."""
     return HealthResponse(
         status="ok",
         service="chart-analyser-backend",

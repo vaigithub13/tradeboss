@@ -15,8 +15,19 @@ from app.scanner.service import ScannerService
 
 router = APIRouter(prefix="/api/scanner", tags=["scanner"])
 
+#: what the Stock Scanner tab shows while SCANNER_ENABLED=false
+DISABLED_MESSAGE = "Scanner disabled (config)"
+
+
+def scanner_enabled() -> bool:
+    from app.config import settings
+
+    return bool(settings.scanner_enabled)
+
 
 def get_service(request: Request) -> ScannerService:
+    if not scanner_enabled():
+        raise HTTPException(status_code=503, detail=DISABLED_MESSAGE)
     svc = getattr(request.app.state, "scanner", None)
     if svc is None:
         from app.config import settings
@@ -90,6 +101,8 @@ async def scan(request: Request) -> dict[str, Any]:
 
 @router.get("/snapshot")
 def snapshot(request: Request) -> dict[str, Any]:
+    if not scanner_enabled():  # the tab shows this and stops polling
+        return {"enabled": False, "message": DISABLED_MESSAGE}
     return get_service(request).snapshot()
 
 

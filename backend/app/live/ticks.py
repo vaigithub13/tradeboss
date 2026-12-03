@@ -109,6 +109,8 @@ def parse_rows(raw: bytes, wall_ms: int, keys: dict[str, str], state: dict[str, 
 @dataclass
 class TickRecorderStats:
     frames: int = 0
+    #: frames offered that carry no wanted future (filtered on the feed thread with a byte search)
+    skipped: int = 0
     rows: int = 0
     dropped: int = 0
     errors: int = 0
@@ -134,6 +136,7 @@ class FuturesTickRecorder:
         self.stats = TickRecorderStats()
         self._q: queue.Queue[Any] = queue.Queue(maxsize=max_queue)
         self._keys: dict[str, str] = {}
+        self._wanted: tuple[dict[str, str], tuple[bytes, ...]] = ({}, ())  # keys and their bytes, swapped together
         self._state: dict[str, _KeyState] = {}
         self._buf: dict[tuple[str, date], list[dict[str, Any]]] = {}
         self._thread: threading.Thread | None = None
@@ -144,12 +147,17 @@ class FuturesTickRecorder:
     def set_keys(self, keys: dict[str, str]) -> None:
         """{instrument key: symbol folder}. Swapped whole, so the worker sees an old or a new map, never half."""
         self._keys = dict(keys)
+        self._wanted = (self._keys, tuple(k.encode() for k in self._keys))
 
     def offer(self, raw: bytes, wall_ms: int) -> None:
         try:
-            if self._thread is None or not self._keys:
+            keys, needles = self._wanted
+            if self._thread is None or not keys:
                 return
-            self._q.put_nowait((raw, wall_ms, self._keys))
+            if not any(n in raw for n in needles):  # no wanted future in this frame: never queued or parsed
+                self.stats.skipped += 1
+                return
+            self._q.put_nowait((raw, wall_ms, keys))
         except queue.Full:
             self.stats.dropped += 1
         except Exception as exc:  # noqa: BLE001 - the feed goes on whatever happens here
@@ -274,7 +282,7 @@ class FuturesTickRecorder:
     def status(self) -> dict[str, Any]:
         s = self.stats
         return {"running": self._thread is not None, "keys": sorted(self._keys.values()), "frames": s.frames,
-                "rows": s.rows, "dropped": s.dropped, "errors": s.errors, "last_error": s.last_error,
+                "rows": s.rows, "skipped": s.skipped, "dropped": s.dropped, "errors": s.errors, "last_error": s.last_error,
                 "queued": self._q.qsize()}
 
 

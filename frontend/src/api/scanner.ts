@@ -145,7 +145,13 @@ export interface ScannerSnapshot {
   rankings: { as_of: string | null; pairs: RankPair[] };
 }
 
-export function fetchScannerSnapshot(signal?: AbortSignal): Promise<ScannerSnapshot> {
+/** What the snapshot says while the backend runs with SCANNER_ENABLED=false. */
+export interface ScannerDisabled {
+  enabled: false;
+  message: string;
+}
+
+export function fetchScannerSnapshot(signal?: AbortSignal): Promise<ScannerSnapshot | ScannerDisabled> {
   return getJson("/api/scanner/snapshot", signal);
 }
 

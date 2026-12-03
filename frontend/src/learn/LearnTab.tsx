@@ -31,6 +31,7 @@ import { SignalsPanel } from "./SignalsPanel";
 import { FootprintPanel } from "./FootprintPanel";
 import { closedBars as closedFp, deltaTags, fetchFootprint, hasFootprint, type DeltaTag } from "./footprint";
 import { COMPONENTS, type CompBar } from "./components";
+import { loadStockCandles } from "./stockCandles";
 import { LearnChimeToggle } from "./LearnWatcher";
 import { useLearnWatchStore } from "../store/learnWatchStore";
 import { BIG_LOTS, fetchBigTrades, visibleTrades, type BigTradesResponse } from "./bigtrades";
@@ -130,7 +131,10 @@ export function LearnTab({
   const [bigData, setBigData] = useState<BigTradesResponse | null>(null);
   const [fpTags, setFpTags] = useState<Record<string, DeltaTag>>({});
   const [compBars, setCompBars] = useState<Record<string, CompBar[]> | null>(null);
-  const [compTick, setCompTick] = useState(0);
+  // the heavyweights' stock candles load only after the user asks for them (shared with the background watcher)
+  const heavyOn = useLearnWatchStore((s) => s.heavyOn);
+  const compTick = useLearnWatchStore((s) => s.heavyTick);
+  const askHeavy = useLearnWatchStore((s) => s.askHeavy);
   const [ictFocus, setIctFocus] = useState("");
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -410,36 +414,31 @@ export function LearnTab({
     setRead(done.read);
   }, [candles, chartBars, compBars, cursor, left, m5Extra, rangeSwings, replay, right, symbol, timeframe]);
 
-  // Nifty heavyweights (CMP setup): their 5m candles, fetched again at each new 5m candle.
+  // Nifty heavyweights (CMP setup): their 5m candles, only once the user asks (Heavyweights / Check now), never on
+  // page load. Cached: a live day fetches again at each new 5m candle, a replayed day once (see stockCandles.ts).
   const m5Last = (timeframe === "5m" ? chartBars : m5Extra).at(-1)?.time ?? 0;
   useEffect(() => {
-    if (symbol !== "NIFTY50" || bars) {
+    if (symbol !== "NIFTY50" || bars || !heavyOn) {
       setCompBars(null);
       return;
     }
-    const ac = new AbortController();
-    const query = (folder: string) =>
-      replay && cursor != null
-        ? learnReplayQuery({ symbol: folder, timeframe: "5m", sessions: ["normal"], limit: 800 }, cursor)
-        : { symbol: folder, timeframe: "5m" as const, sessions: ["normal" as const], limit: 800 };
-    void Promise.all(
-      COMPONENTS.map((c) =>
-        fetchCandles(query(c.symbol), ac.signal).then((page) => [
-          c.id,
-          page.candles
-            .filter((x) => !(replay && cursor != null) || x.time + 300 <= cursor)
-            .map((x) => ({ time: x.time, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume })),
-        ] as const),
-      ),
-    )
-      .then((entries) => {
-        if (!ac.signal.aborted) setCompBars(Object.fromEntries(entries));
+    let stale = false;
+    void loadStockCandles(COMPONENTS, {
+      cursor: replay && cursor != null ? cursor : null,
+      liveMark: m5Last,
+      refresh: compTick,
+      now: Math.floor(Date.now() / 1000),
+    })
+      .then((byId) => {
+        if (!stale) setCompBars(byId);
       })
       .catch(() => {
-        if (!ac.signal.aborted) setCompBars(null);
+        if (!stale) setCompBars(null);
       });
-    return () => ac.abort();
-  }, [bars, compTick, cursor, m5Last, replay, symbol]);
+    return () => {
+      stale = true;
+    };
+  }, [bars, compTick, cursor, heavyOn, m5Last, replay, symbol]);
 
   useEffect(() => {
     const overlay = overlayRef.current;
@@ -615,7 +614,7 @@ export function LearnTab({
         {symbol === "NIFTY50" && (
           <button type="button" className="ghost" data-testid="learn-heavyweights" title="Check HDFC Bank, ICICI Bank, Reliance and Airtel now"
             onClick={() => {
-              setCompTick((n) => n + 1);
+              askHeavy();
               setPracticeHold(false);
               setTab("signals");
             }}>Heavyweights</button>
@@ -870,7 +869,8 @@ export function LearnTab({
                 deltaTags={fpTags}
                 components={symbol === "NIFTY50" ? (read?.signals.components ?? null) : undefined}
                 componentsLoaded={compBars != null}
-                onCheckComponents={() => setCompTick((n) => n + 1)}
+                componentsRequested={heavyOn}
+                onCheckComponents={askHeavy}
                 reviewNote={reviewNote}
                 clock={replay && cursor != null ? cursor : clock}
                 paused={replay}

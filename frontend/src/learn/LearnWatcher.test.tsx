@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resetStockCandles } from "./stockCandles";
 import { useLearnWatchStore } from "../store/learnWatchStore";
 import type { WatchSignal } from "./signals";
 import { istEpoch } from "./time";
@@ -44,7 +45,8 @@ beforeEach(() => {
   sounds.chime.mockClear();
   sounds.assist.mockClear();
   sounds.plan.mockClear();
-  useLearnWatchStore.setState({ sources: {}, seenResolved: {}, dismissed: [], summary: null, chime: false });
+  useLearnWatchStore.setState({ sources: {}, seenResolved: {}, dismissed: [], summary: null, chime: false, heavyOn: false, heavyTick: 0 });
+  resetStockCandles();
 });
 
 describe("Learn watch-only cards", () => {
@@ -126,6 +128,23 @@ describe("LearnWatcher", () => {
     expect(symbols).toContain("SENSEX");
     const job = api.compute.mock.calls[0]![0] as { symbols: { symbol: string }[] };
     expect(job.symbols.map((s) => s.symbol)).toEqual(["NIFTY50", "SENSEX"]);
+    expect(symbols.some((s) => s.startsWith("NSE_EQ_"))).toBe(false); // heavyweights never load on page load
+    vi.unstubAllGlobals();
+  });
+
+  it("loads the heavyweights only after the user asks for them", async () => {
+    api.fetchCandles.mockImplementation(async (q: { symbol: string }) => ({
+      symbol: q.symbol, timeframe: "5m", candles: [{ time: T, open: 1, high: 2, low: 0, close: 1, volume: 0, oi: null }],
+    }));
+    api.compute.mockReturnValue([]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("null", { status: 404 })));
+    useLearnWatchStore.getState().askHeavy();
+    render(<LearnWatcher pollMs={60_000} />);
+    await waitFor(() => expect(api.compute).toHaveBeenCalled());
+    const symbols = api.fetchCandles.mock.calls.map(([q]) => (q as { symbol: string }).symbol);
+    expect(symbols.filter((s) => s.startsWith("NSE_EQ_"))).toHaveLength(4);
+    const job = api.compute.mock.calls.at(-1)![0] as { symbols: { symbol: string; components?: object }[] };
+    expect(Object.keys(job.symbols[0]!.components ?? {})).toEqual(["HDFCBANK", "ICICIBANK", "RELIANCE", "BHARTIARTL"]);
     vi.unstubAllGlobals();
   });
 });

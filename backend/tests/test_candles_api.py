@@ -126,3 +126,84 @@ def test_symbols_lists_available_timeframes_and_session_defaults(client: TestCli
             "last_time": ist_ts(2024, 11, 17, 10, 55),
         }
     ]
+
+
+def test_stock_candles_run_two_at_a_time_and_never_hold_up_health(tmp_path, monkeypatch) -> None:
+    """Six stock (NSE_EQ) candle requests at once: at most two read at a time, in their own threads, while
+    /api/health and an index chart's candles still answer at once."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.data.importer import build_frame, write_parquet
+    import app.routes.candles as candles_route
+    from tests.conftest import synthetic_raw_bars
+
+    df, _ = build_frame(synthetic_raw_bars())
+    for name in ("NIFTY50", "NSE_EQ_INE002A01018"):
+        write_parquet(df, tmp_path / "candles" / name / "5m.parquet")
+    store = CandleStore(tmp_path / "candles")
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_default_sessions] = lambda: DEFAULT
+    monkeypatch.setattr(candles_route, "_STOCK_POOL", ThreadPoolExecutor(max_workers=2, thread_name_prefix="t-eq"))
+
+    release = threading.Event()
+    lock = threading.Lock()
+    running = {"now": 0, "peak": 0}
+    real = candles_route._read_candles
+
+    def slow(store_, sessions_, symbol, *rest):  # noqa: ANN001, ANN002
+        if symbol.startswith("NSE_EQ_"):
+            with lock:
+                running["now"] += 1
+                running["peak"] = max(running["peak"], running["now"])
+            release.wait(10)
+            with lock:
+                running["now"] -= 1
+        return real(store_, sessions_, symbol, *rest)
+
+    monkeypatch.setattr(candles_route, "_read_candles", slow)
+    try:
+        with TestClient(app) as client:
+            results: list[int] = []
+            threads = [
+                threading.Thread(target=lambda: results.append(client.get(
+                    "/api/candles", params={"symbol": "NSE_EQ_INE002A01018", "timeframe": "5m", "limit": 50}).status_code))
+                for _ in range(6)
+            ]
+            for t in threads:
+                t.start()
+            deadline = time.monotonic() + 5
+            while running["now"] < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.2)  # the other four are queued, not reading
+            assert running["now"] == 2
+
+            t0 = time.perf_counter()
+            assert client.get("/api/health").status_code == 200
+            index = client.get("/api/candles", params={"symbol": "NIFTY50", "timeframe": "5m", "limit": 50})
+            assert index.status_code == 200 and index.json()["candles"]
+            assert time.perf_counter() - t0 < 2.0
+
+            release.set()
+            for t in threads:
+                t.join(10)
+            assert results == [200] * 6
+            assert running["peak"] == 2
+    finally:
+        release.set()
+        app.dependency_overrides.clear()
+
+
+def test_a_symbol_can_never_leave_the_candles_folder(store: CandleStore, tmp_path) -> None:
+    from app.data.store import SymbolNotFound
+
+    for bad in ("..", "../candles/NIFTY50", "NIFTY50/../NIFTY50", ".hidden", "", "a\\b", "NIFTY50\x00"):
+        with pytest.raises(SymbolNotFound):
+            store.base_minutes(bad)
+        with pytest.raises(SymbolNotFound):
+            store.meta(bad)
+    (store.base_dir / "EMPTY").mkdir()
+    with pytest.raises(SymbolNotFound):
+        store.base_minutes("EMPTY")  # a folder without candle files is not a symbol
+    assert store.base_minutes("NIFTY50") == 5

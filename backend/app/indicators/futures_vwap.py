@@ -172,6 +172,10 @@ def calendar_front_and_next(calendar: ExpiryCalendar, day: date) -> tuple[date, 
     return front.date, nxt.date
 
 
+#: folder prefixes of cash-market stocks (symbol_dir_name of NSE_EQ|… / BSE_EQ|… keys)
+_STOCK_PREFIXES = ("NSE_EQ_", "BSE_EQ_")
+
+
 def is_nifty_future(instrument: Mapping[str, Any]) -> bool:
     kind = instrument.get("kind")
     typ = instrument.get("instrument_type")
@@ -194,6 +198,8 @@ def load_future_volumes(
     out: dict[date, dict[int, float]] = {}
     end = to_time if cursor is None else (to_time if to_time is not None and to_time < cursor else cursor)
     for symbol in store.symbols():
+        if symbol.startswith(_STOCK_PREFIXES):  # stock folders are never Nifty futures: skip reading their meta
+            continue
         instrument = store.meta(symbol).instrument
         if not is_nifty_future(instrument):
             continue

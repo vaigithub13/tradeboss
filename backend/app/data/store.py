@@ -64,17 +64,29 @@ class CandleStore:
                 found[int(m.group(1))] = p
         return found
 
-    def _base_file(self, symbol: str) -> tuple[int, Path]:
-        if symbol not in self.symbols():  # also blocks path traversal
+    def _symbol_files(self, symbol: str) -> dict[int, Path]:
+        """The candle files of one symbol folder; SymbolNotFound unless it is a plain folder name with candles.
+
+        Looks at that one folder only (listing every symbol on each lookup cost ~100 globs per candle request and
+        ~10,000 per futures-VWAP refresh). A name with a separator, a leading dot or `..` is refused, so a symbol
+        can never reach outside `base_dir`."""
+        if (not symbol or symbol.startswith(".") or "/" in symbol or "\\" in symbol or "\x00" in symbol
+                or Path(symbol).name != symbol):
             raise SymbolNotFound(symbol)
-        files = self._files(self.base_dir / symbol)
+        folder = self.base_dir / symbol
+        files = self._files(folder) if folder.is_dir() else {}
+        if not files:
+            raise SymbolNotFound(symbol)
+        return files
+
+    def _base_file(self, symbol: str) -> tuple[int, Path]:
+        files = self._symbol_files(symbol)  # also blocks path traversal
         minutes = min(files)
         return minutes, files[minutes]
 
     def meta(self, symbol: str) -> SymbolMeta:
         """Instrument info / fetch bookkeeping for a symbol (empty if none was written)."""
-        if symbol not in self.symbols():
-            raise SymbolNotFound(symbol)
+        self._symbol_files(symbol)
         return read_meta(self.base_dir / symbol)
 
     def base_minutes(self, symbol: str) -> int:

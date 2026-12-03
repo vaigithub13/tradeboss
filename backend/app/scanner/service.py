@@ -140,6 +140,12 @@ class ScannerService:
         except Exception:
             return run_time_machine(spec)
 
+    def shutdown(self) -> None:
+        """Stop the Time Machine pool (app shutdown)."""
+        pool, self._executor = self._executor, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
     def _pool(self) -> Any:
         if not scheduler_wanted():
             return None

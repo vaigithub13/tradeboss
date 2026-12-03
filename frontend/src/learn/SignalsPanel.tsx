@@ -67,6 +67,7 @@ export function SignalsPanel({
   deltaTags = {},
   components,
   componentsLoaded = false,
+  componentsRequested = true,
   onCheckComponents,
 }: {
   symbol: string;
@@ -82,6 +83,8 @@ export function SignalsPanel({
   /** Nifty heavyweights now; undefined for other symbols */
   components?: ComponentState | null;
   componentsLoaded?: boolean;
+  /** false until the user asks for the heavyweights: their stock candles never load on page load */
+  componentsRequested?: boolean;
   onCheckComponents?: () => void;
 }) {
   const live = summary?.live.bySymbol[symbol] ?? emptySymbolBook();
@@ -93,7 +96,7 @@ export function SignalsPanel({
       </p>
       <p className="muted">⏳ Waiting → 📍 In zone, watching each 5-minute close → signal or cancel. One signal per setup per day. No new entry after 15:00. An open signal expires at 15:15.</p>
       {book.notes.map((note) => <p key={note} className="muted">{note}</p>)}
-      {components !== undefined && <Heavyweights state={components} loaded={componentsLoaded} onCheck={onCheckComponents} />}
+      {components !== undefined && <Heavyweights state={components} loaded={componentsLoaded} requested={componentsRequested} onCheck={onCheckComponents} />}
       <h3>Plans</h3>
       {book.plans.length === 0 && <p>No plan on the closed 5-minute candles yet.</p>}
       {book.plans.map((plan) => (
@@ -286,7 +289,12 @@ function biasWord(row: StockRow): string {
   return row.bias === "bull" ? "Bullish" : row.bias === "bear" ? "Bearish" : "Mixed";
 }
 
-function Heavyweights({ state, loaded, onCheck }: { state: ComponentState | null; loaded: boolean; onCheck?: () => void }) {
+function Heavyweights({ state, loaded, requested = true, onCheck }: {
+  state: ComponentState | null;
+  loaded: boolean;
+  requested?: boolean;
+  onCheck?: () => void;
+}) {
   const tone = state?.verdict.direction === "up" ? "up" : state?.verdict.direction === "down" ? "down" : "flat";
   return (
     <section className="heavy" data-testid="learn-heavyweights-card">
@@ -295,8 +303,10 @@ function Heavyweights({ state, loaded, onCheck }: { state: ComponentState | null
         {onCheck && <button type="button" className="ghost" onClick={onCheck}>Check now</button>}
       </h3>
       {!state ? (
-        <p className="muted">
-          {loaded
+        <p className="muted" data-testid="learn-heavyweights-idle">
+          {!requested
+            ? "Not loaded. Click Check now (or Heavyweights) to load HDFC Bank, ICICI Bank, Reliance and Airtel."
+            : loaded
             ? "Waiting for closed 5-minute candles of all four stocks today."
             : "Loading HDFC Bank, ICICI Bank, Reliance and Airtel… If this stays, their candles are missing (the Stock Scanner's live subscribe feeds them)."}
         </p>

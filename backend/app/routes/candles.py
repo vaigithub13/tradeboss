@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from functools import lru_cache
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache, partial
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.data.resampler import TIMEFRAMES, available_timeframes
@@ -83,8 +86,20 @@ def parse_sessions(raw: str | None, default: tuple[str, ...]) -> list[str]:
     return [t.strip() for t in raw.split(",") if t.strip()]
 
 
+#: stock folders (symbol_dir_name of NSE_EQ|… keys)
+STOCK_PREFIX = "NSE_EQ_"
+#: stock candle reads run at most this many at a time, in their own threads: a burst (Learn heavyweights in
+#: several tabs) waits here instead of filling the shared pool that serves the index chart, paper and assist
+STOCK_CONCURRENCY = 2
+_STOCK_POOL = ThreadPoolExecutor(max_workers=STOCK_CONCURRENCY, thread_name_prefix="candles-eq")
+
+
+def stock_pool() -> ThreadPoolExecutor:
+    return _STOCK_POOL
+
+
 @router.get("/candles", response_model=CandlesResponse)
-def candles(
+async def candles(
     store: StoreDep,
     default_sessions: DefaultSessionsDep,
     symbol: str,
@@ -115,7 +130,35 @@ def candles(
     """Candles whose start time is within [from, to]; resampled from stored base data.
 
     With `limit`, returns the newest `limit` candles (older than `before` if given) and `has_more`.
+    The read runs in a worker thread, never on the event loop; stock symbols (NSE_EQ) go through their own
+    pool of STOCK_CONCURRENCY threads.
     """
+    call = partial(_candles_json, store, default_sessions, symbol, timeframe, from_, to, sessions, limit, before,
+                   after, cursor)
+    if symbol.startswith(STOCK_PREFIX):
+        return await asyncio.get_running_loop().run_in_executor(stock_pool(), call)
+    return await run_in_threadpool(call)
+
+
+def _candles_json(*args: object) -> Response:
+    """The read and the JSON encoding, both in the worker thread (an async route would encode on the loop)."""
+    body = _read_candles(*args)  # type: ignore[arg-type]
+    return Response(content=body.model_dump_json(), media_type="application/json")
+
+
+def _read_candles(
+    store: CandleStore,
+    default_sessions: tuple[str, ...],
+    symbol: str,
+    timeframe: str,
+    from_: int | None,
+    to: int | None,
+    sessions: str | None,
+    limit: int | None,
+    before: int | None,
+    after: int | None,
+    cursor: int | None,
+) -> CandlesResponse:
     types = parse_sessions(sessions, default_sessions)
     has_more = False
     has_more_newer = False
