@@ -2777,3 +2777,13 @@ Text only: no change to slot logic, exits or real-assist rules. Done at 18:12 IS
 - Every message is at most three lines (title and up to two body lines).
 
 Tests: `alerts.test.ts` (fixed-target entry with trigger, trailing slot 5 stays PAPER, no-rule slot, SL moves, exit with R and hold), `assistNotify.test.ts` (REAL trailing entry with the lock, REAL fixed target, REAL SL move, REAL exit, PAPER/REAL labels and order, three-line limit), `test_notify_phone.py` (priority).
+
+## 3 Dec 2026 — Notifications: only REAL slots 5/7 and PAPER slot 4
+
+Routing only. No change to slots, exits, real assist, sounds or the app UI; the Paper tab and trade lists still show every slot. Done at 20:55 IST.
+
+- **Kept:** REAL alerts for slots 5 and 7 (entry, SL moves, SL near/hit, exit, 15:10 reminder), and PAPER slot 4 entry (with SL/TP) and exit.
+- **Muted (no phone push, no desktop popup):** PAPER slots 2, 3, 5, 6, 7, 8 (scanner), 9 and any new slot. Paper SL moves never notify, slot 4 included.
+- **Setting:** `NOTIFY_PAPER_SLOTS` (default `4`, comma-separated), served at `GET /api/notify/config` and read once by the page (`notify/routing.ts`). REAL alerts ignore it. `POST /api/notify/phone` also drops a PAPER push from an unlisted slot, so a page that has not reloaded cannot get past the setting.
+
+Tests: `routing.test.ts` (slot 4 entry and exit sent; slots 2/6 entries and slot 4 SL move muted; REAL slot 5 sent while paper slot 5 is muted; the list comes from the backend) and `test_notify_phone.py` (route gate and config).

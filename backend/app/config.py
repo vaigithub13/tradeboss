@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     # app on your phone. Blank topic = off. The topic is the only "password", so keep it random.
     phone_alert_topic: str | None = None
     phone_alert_server: str = "https://ntfy.sh"
+    # Which PAPER slots may send a trade popup (desktop and phone), comma-separated. Every other paper slot is muted
+    # (the Paper tab still shows it). REAL alerts of the real-assist slots (5, 7) ignore this list and always send.
+    notify_paper_slots: str = "4"
+
+    @property
+    def notify_paper_slot_list(self) -> list[str]:
+        return [s.strip() for s in self.notify_paper_slots.split(",") if s.strip()]
 
     # ---- Phase 2b: live feed (one connection, max) -------------------------------------------
     live_feed_enabled: bool = True

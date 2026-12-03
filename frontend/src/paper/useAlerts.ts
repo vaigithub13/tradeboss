@@ -6,15 +6,25 @@ import { useAlertStore } from "../store/alertStore";
 import { usePaperStore } from "../store/paperStore";
 import { alertNotification, deskAlerts, type AlertMemory, type PaperAlert } from "./alerts";
 import { playAlertSound } from "./sounds";
+import { loadNotifyConfig, shouldNotify } from "../notify/routing";
+import type { TradeMessage } from "../notify/tradeText";
 
 const POLL_MS = 3000;
 /** PAPER text goes out this long after the poll, so a REAL alert from the same poll (the assist) arrives first. */
 export const PAPER_NOTIFY_DELAY_MS = 1000;
 
-function notify(a: PaperAlert): void {
+/** Desktop popup and phone push for a paper alert, if its slot may notify (NOTIFY_PAPER_SLOTS; SL moves never). */
+export function notifyPaperAlert(a: PaperAlert, push: typeof pushPhone = pushPhone): boolean {
+  const msg = alertNotification(a);
+  if (!shouldNotify(msg.mode, a.slot, a.kind)) return false;
+  notify(msg, a.slot, push);
+  return true;
+}
+
+function notify(msg: TradeMessage, slot: string, push: typeof pushPhone): void {
   try {
-    const { title, body, priority } = alertNotification(a);
-    pushPhone(title, body, `paper:${title}|${body}`, priority);
+    const { title, body, priority, mode } = msg;
+    push(title, body, `paper:${title}|${body}`, priority, { mode, slot });
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     new Notification(title, { body, silent: true }); // the panel plays its own sound
   } catch {
@@ -33,6 +43,7 @@ export function usePaperAlerts(): void {
   }), [refresh]);
 
   useEffect(() => {
+    void loadNotifyConfig();
     let memory: AlertMemory = {};
     return usePaperStore.subscribe((state, prev) => {
       if (!state.status || state.status === prev.status) return;
@@ -41,7 +52,7 @@ export function usePaperAlerts(): void {
       memory = out.memory;
       for (const a of out.alerts) {
         if (settings.soundOn && a.kind !== "sl") playAlertSound(a.kind, settings.volume);
-        window.setTimeout(() => notify(a), PAPER_NOTIFY_DELAY_MS);
+        window.setTimeout(() => notifyPaperAlert(a), PAPER_NOTIFY_DELAY_MS);
       }
     });
   }, []);

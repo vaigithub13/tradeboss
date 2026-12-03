@@ -12,6 +12,8 @@ import time
 import urllib.request
 
 from fastapi import APIRouter
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -29,6 +31,23 @@ class PhoneAlert(BaseModel):
     key: str | None = Field(None, max_length=300)
     #: ntfy priority 1-5: REAL trades send 5, PAPER 3; other popups keep 4
     priority: int = Field(4, ge=1, le=5)
+    #: trade popups: PAPER or REAL, and the slot. A PAPER popup from a slot not in NOTIFY_PAPER_SLOTS is dropped.
+    mode: Literal["PAPER", "REAL"] | None = None
+    slot: str | None = Field(None, max_length=8)
+
+
+#: the real-assist slots: their REAL alerts always send
+REAL_SLOTS = ("5", "7")
+
+
+def paper_slot_allowed(slot: str | None) -> bool:
+    return slot is not None and slot in settings.notify_paper_slot_list
+
+
+@router.get("/config")
+def notify_config() -> dict:
+    """Which slots may notify: the browser reads this once and mutes the other paper slots."""
+    return {"paper_slots": settings.notify_paper_slot_list, "real_slots": list(REAL_SLOTS)}
 
 
 def _send(server: str, topic: str, title: str, body: str, priority: int = 4) -> None:
@@ -59,6 +78,8 @@ def phone_alert(alert: PhoneAlert) -> dict:
     topic = (settings.phone_alert_topic or "").strip()
     if not topic:
         return {"sent": False, "reason": "phone alerts are off (PHONE_ALERT_TOPIC not set)"}
+    if alert.mode == "PAPER" and not paper_slot_allowed(alert.slot):
+        return {"sent": False, "reason": f"paper slot {alert.slot} is muted (NOTIFY_PAPER_SLOTS)"}
     if not _first_time(alert.key or f"{alert.title}|{alert.body}", time.time()):
         return {"sent": False, "reason": "duplicate"}
     threading.Thread(target=_send, args=(settings.phone_alert_server, topic, alert.title, alert.body, alert.priority),

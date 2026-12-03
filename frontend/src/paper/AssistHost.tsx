@@ -68,6 +68,7 @@ import type { AssistRecord } from "./assist";
 import { entryPlan } from "./alerts";
 import { realEntryMessage, realExitMessage, realNotice, realSlMoveMessage } from "./assistNotify";
 import type { TradeMessage } from "../notify/tradeText";
+import { shouldNotify } from "../notify/routing";
 
 const PREMIUM_POLL_MS = 2_000;
 
@@ -75,10 +76,12 @@ function asAssist(slot: PaperStatus): AssistSlot {
   return slot as unknown as AssistSlot;
 }
 
-function notify(msg: TradeMessage): void {
+function notify(msg: TradeMessage, slot?: string): void {
   const { title, body, priority, mode } = msg;
+  // a slot the assist watches that is not a real-assist slot is PAPER: it follows NOTIFY_PAPER_SLOTS
+  if (slot != null && !shouldNotify(mode, slot)) return;
   try {
-    pushPhone(title, body, `assist:${title}|${body}`, priority);
+    pushPhone(title, body, `assist:${title}|${body}`, priority, slot != null ? { mode, slot } : undefined);
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     new Notification(title, { body, silent: true, requireInteraction: mode === "REAL" });
   } catch {
@@ -421,8 +424,8 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
         }, []);
         const ticketReq = fetchAssistTicket(event.slot, event.decidedAtMs ?? 0);
         void ticketReq
-          .then((body) => notify(realEntryMessage(event, body.ticket, { lockOn, trigger, fallback })))
-          .catch(() => notify(realEntryMessage(event, null, { lockOn, trigger, fallback })));
+          .then((body) => notify(realEntryMessage(event, body.ticket, { lockOn, trigger, fallback }), event.slot))
+          .catch(() => notify(realEntryMessage(event, null, { lockOn, trigger, fallback }), event.slot));
         if (entryRef.current || entryQueue.current.length > 0) entryQueue.current.push(event);
         else {
           entryRef.current = { event, ticket: null };
@@ -434,7 +437,7 @@ export function AssistHost({ onOpenLiveTrade }: { onOpenLiveTrade?: () => void }
         playAssistSound("exit");
         const key = event.entryAtMs != null ? paperKey(event.slot, event.day ?? state.today, event.entryAtMs) : "";
         const realRec = stateRef.current?.open.find((row) => row.key === key && row.kind === "taken") ?? null;
-        notify(realExitMessage(event, realRec, stopFracOf(slot)));
+        notify(realExitMessage(event, realRec, stopFracOf(slot)), event.slot);
         const open = stateRef.current?.open.some((row) => row.key === key) ?? false;
         const pending = entryRef.current?.event.decidedAtMs != null
           && event.entryAtMs != null
