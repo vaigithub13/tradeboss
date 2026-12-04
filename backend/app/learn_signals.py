@@ -39,15 +39,16 @@ _BUNDLE: Path | None = None
 
 
 def review_wanted() -> bool:
-    """The 16:00 thread stays off under pytest."""
+    """The after-close thread stays off under pytest."""
     return "pytest" not in sys.modules and "PYTEST_CURRENTTEST" not in os.environ
 
 
 def review_due(now: datetime) -> bool:
+    """Today's signal review runs after the cash close, never during the session."""
     local = now.astimezone(IST)
     if local.weekday() >= 5:
         return False
-    return local.hour > 16 or (local.hour == 16 and local.minute >= 0)
+    return local.hour > 15 or (local.hour == 15 and local.minute >= 30)
 
 
 def signals_dir(data_dir: Path) -> Path:
@@ -383,7 +384,7 @@ def _from_engine(stats: Any) -> dict[str, Any]:
 
 
 class LearnSignalSchedule:
-    """Wakes on the local clock and reviews the session after 16:00 IST."""
+    """Wakes on the local clock and reviews the session after 15:30 IST."""
 
     def __init__(self, data_dir: Path, candles_dir: Path) -> None:
         self._data = data_dir

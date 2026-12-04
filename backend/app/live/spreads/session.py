@@ -31,17 +31,20 @@ class SpreadSession:
         self.calendar = load_default_calendar()
         self.nifty = 0.0
         self._logged_missing: tuple | None = None
+        self._retarget_minute: int | None = None
         self.directory = directory
 
     def keys(self) -> list[str]:
         return self.selector.keys()
 
-    def on_frame(self, raw: bytes, *, market_open: bool) -> None:
+    def on_frame(self, raw: bytes, *, market_open: bool, retarget: bool = True) -> None:
         frame = decode_frame(raw)
         for item in frame.items:
             if item.key == NIFTY_INDEX_KEY and item.ltp > 0:
                 self.nifty = float(item.ltp)
-        if self.nifty > 0 and frame.current_ts:
+        # Catch-up replays thousands of frames; the caller passes retarget=False for those.
+        # A live frame retargets at most once per exchange minute.
+        if retarget and self.nifty > 0 and frame.current_ts:
             self._retarget(frame.current_ts)
         known = self.selector.contracts()
         for quote in depth_quotes(raw):
@@ -71,6 +74,10 @@ class SpreadSession:
             log.error("spread report failed: %s", exc)
 
     def _retarget(self, ts_ms: int) -> None:
+        minute = ts_ms // 60_000
+        if minute == self._retarget_minute:
+            return
+        self._retarget_minute = minute
         day = ist_date(ts_ms)
         try:
             expiry = nearest_weekly(self.calendar, day)

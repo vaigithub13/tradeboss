@@ -46,7 +46,7 @@ from app.live.recorder import BINARY, RECV, SENT, Recorder, recording_path
 from app.live.ticks import FuturesTickRecorder, future_keys
 from app.live.session_days import listed_session
 from app.options.history import OptionHistoryStore, capture_session
-from app.paper.catchup import PAPER_BAR_SOURCES, bar_minute, replay_into
+from app.paper.catchup import PAPER_BAR_SOURCES, bar_minute, catching_up, replay_into
 from app.paper.desk import SLOTS, PaperDesk
 from app.paper.expiry_slot import ExpiryStraddleSlot
 from app.paper.live import PaperError, PaperRunner, session_factory
@@ -785,15 +785,22 @@ class LiveService:
             from app.live.spreads.select import Contract
             from app.upstox.instruments import current_index as load_index
 
+            listed_cache: dict[tuple[int, object], list] = {}
+
             def listed(expiry):
                 idx = load_index(self.cfg.instruments_dir)
                 if idx is None:
                     return []
-                return [
-                    Contract(i.key, float(i.strike), i.instrument_type, i.expiry)
-                    for i in idx.instruments
-                    if i.kind == "option" and i.expiry == expiry and i.strike is not None and i.instrument_type in ("CE", "PE")
-                ]
+                key = (id(idx), expiry)
+                hit = listed_cache.get(key)
+                if hit is None:
+                    hit = [
+                        Contract(i.key, float(i.strike), i.instrument_type, i.expiry)
+                        for i in idx.instruments
+                        if i.kind == "option" and i.expiry == expiry and i.strike is not None and i.instrument_type in ("CE", "PE")
+                    ]
+                    listed_cache[key] = hit
+                return hit
 
             directory = self.cfg.spreads_dir or (self.cfg.state_dir.parent / "spreads")
             self._spreads = SpreadSession(directory, listed)
@@ -804,7 +811,7 @@ class LiveService:
             return
         session = self._spread_session()
         before = session.keys()
-        session.on_frame(raw, market_open=self.market_open() is True)
+        session.on_frame(raw, market_open=self.market_open() is True, retarget=not catching_up())
         if session.keys() != before:
             self.refresh_subscriptions()
 

@@ -35,6 +35,26 @@ IST = timezone(timedelta(hours=5, minutes=30))
 NIFTY_KEY = "NSE_INDEX|Nifty 50"
 MAX_WINDOW_DAYS = 30  # Upstox limits 1-minute requests to one month
 
+_option_paths: dict[tuple[str, str], list[Path]] = {}
+
+
+def option_parquet_paths(base: Path, underlying: str = "NIFTY") -> list[Path]:
+    """Parquet files for one underlying. Listed once per process, until a write invalidates them."""
+    key = (str(base), underlying)
+    hit = _option_paths.get(key)
+    if hit is None:
+        pattern = f"{underlying}_*.parquet"
+        hit = sorted(base.glob(pattern)) if base.is_dir() else []
+        _option_paths[key] = hit
+    return list(hit)
+
+
+def invalidate_option_paths(base: Path) -> None:
+    prefix = str(base)
+    for key in list(_option_paths):
+        if key[0] == prefix:
+            del _option_paths[key]
+
 
 @dataclass(frozen=True)
 class ContractRef:
@@ -171,6 +191,7 @@ class OptionHistoryStore:
         if len(frame):
             frame = frame.sort_values(["strike", "kind", "time"]).reset_index(drop=True)
             self._atomic(self._pq(expiry), lambda p: _write_parquet(frame, p))
+        invalidate_option_paths(self.base_dir)
         self.mark(expiry, ref.strike, ref.kind, "done")
 
     def _frame(self, expiry: date) -> pd.DataFrame:
@@ -230,11 +251,9 @@ class OptionHistoryStore:
         return {int(t): (float(o), float(h), float(lo), float(c)) for t, o, h, lo, c in rows}
 
     def expiries(self) -> list[date]:
-        if not self.base_dir.is_dir():
-            return []
         prefix = f"{self.underlying}_"
         out: list[date] = []
-        for p in self.base_dir.glob(f"{self.underlying}_*.parquet"):
+        for p in option_parquet_paths(self.base_dir, self.underlying):
             try:
                 out.append(date.fromisoformat(p.stem[len(prefix):]))
             except ValueError:

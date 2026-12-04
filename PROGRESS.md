@@ -2787,3 +2787,15 @@ Routing only. No change to slots, exits, real assist, sounds or the app UI; the 
 - **Setting:** `NOTIFY_PAPER_SLOTS` (default `4`, comma-separated), served at `GET /api/notify/config` and read once by the page (`notify/routing.ts`). REAL alerts ignore it. `POST /api/notify/phone` also drops a PAPER push from an unlisted slot, so a page that has not reloaded cannot get past the setting.
 
 Tests: `routing.test.ts` (slot 4 entry and exit sent; slots 2/6 entries and slot 4 SL move muted; REAL slot 5 sent while paper slot 5 is muted; the list comes from the backend) and `test_notify_phone.py` (route gate and config).
+
+## 4 Dec 2026 — The feed no longer lists instrument folders on every frame
+
+The backend froze at 12:10 and again at 14:07 (last log line: event-loop lag 8242 ms, stack inside `list_snapshots`). Every live frame called `current_index`, which walked every dated snapshot folder. A mid-day restart did it again for each replayed frame while similar-days catch-up and the Learn review thread were also awake.
+
+- The snapshot path and the parsed index stay in memory. The folder is listed once at startup and again after the 08:30 download (`refresh_snapshot_index`), not per frame.
+- The spread recorder retargets at most once an exchange minute, and not at all while a catch-up replay is running.
+- Similar-days snapshots stay off unless `SIMILAR_ENABLED=true`. Learn's signal review runs after 15:30, not during the session.
+- Candle symbols, option-history parquet names, footprint days and paper day files keep a cached index instead of listing on each request.
+- Catch-up yields once per replayed frame so the worker does not hold the GIL across the whole morning.
+
+Replay of `data/feed-recordings/2026-12-04.bin` from 09:15 to 14:10 through catch-up: loop lag 575 ms while a wake still listed the folders (one listing took 550 ms), 108 ms once the index was cached. With catch-up yielding each frame, later runs of that replay stayed at 56–76 ms and `/api/health` answered throughout. The backend was not started.

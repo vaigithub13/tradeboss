@@ -48,6 +48,14 @@ def max_loop_lag_ms() -> float:
         return _max_ms
 
 
+def reset_loop_lag() -> None:
+    """Forget the recorded maximum. The replay check calls this before it measures."""
+    global _lag_ms, _max_ms
+    with _lock:
+        _lag_ms = 0.0
+        _max_ms = 0.0
+
+
 def pace() -> None:
     """Give the event loop a turn. Sleep longer when it is already more than 100 ms behind."""
     global _last_yield

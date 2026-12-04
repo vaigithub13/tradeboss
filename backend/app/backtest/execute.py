@@ -27,7 +27,7 @@ from app.config import settings
 from app.data.store import CandleStore
 from app.exits.report import reason_counts, report_row
 from app.exits.rules import ExitRule, parse_exit_rule
-from app.options.history import default_history_store
+from app.options.history import default_history_store, option_parquet_paths
 from app.options.model import OptionModelConfig, canonical_option_fill, load_option_model, overlay_options
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -567,7 +567,7 @@ def research_option_files(start: date, end: date, root: Path | None = None) -> l
     base = default_history_store().base_dir if root is None else root
     out: list[Path] = []
     if base.is_dir():
-        for path in sorted(base.glob("NIFTY_*.parquet")):
+        for path in option_parquet_paths(base):
             try:
                 expiry = date.fromisoformat(path.stem[6:])
             except ValueError:
@@ -610,7 +610,7 @@ def _option_files(config: dict[str, Any]) -> list[Path]:
     out: list[Path] = []
     if not root.is_dir():
         return out
-    for path in sorted(root.glob("NIFTY_*.parquet")):
+    for path in option_parquet_paths(root):
         try:
             expiry = date.fromisoformat(path.stem[6:])
         except ValueError:

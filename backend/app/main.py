@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import threading
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -34,7 +35,7 @@ from app.routes.pine import router as pine_router
 from app.routes.scanner import router as scanner_router
 from app.routes.similar import router as similar_router
 from app.routes.upstox import router as upstox_router
-from app.upstox.instruments import snapshot_due, take_bse_snapshot, take_snapshot
+from app.upstox.instruments import refresh_snapshot_index, snapshot_due, take_bse_snapshot, take_snapshot
 
 IST = ZoneInfo("Asia/Kolkata")
 log = logging.getLogger("app.startup")
@@ -60,6 +61,26 @@ def _startup_snapshot() -> None:
         log.warning("startup BSE instrument snapshot failed: %s", type(e).__name__)
 
 
+def _refresh_instruments() -> None:
+    try:
+        refresh_snapshot_index(settings.instruments_dir)
+    except Exception as e:
+        log.warning("instrument index refresh failed: %s", type(e).__name__)
+
+
+def _startup_instruments() -> None:
+    """Index the snapshot folders once, then again after the 08:30 download. Not on the event loop."""
+    now = datetime.now(IST)
+    target = now.replace(hour=8, minute=35, second=0, microsecond=0)
+    if now < target:
+        _refresh_instruments()
+        time.sleep(max(0.0, (target - datetime.now(IST)).total_seconds()))
+    if settings.snapshot_on_startup and snapshot_due(settings.instruments_dir):
+        _startup_snapshot()
+    else:
+        _refresh_instruments()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Startup fallback for the launchd job: if today's instrument file is missing and it is past
@@ -83,7 +104,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # workers an earlier backend left behind; off the start path, so the port answers at once
         threading.Thread(target=kill_stale_workers, name="stale-worker-sweep", daemon=True).start()
         atexit.register(kill_children, 1.0)  # also when a second Ctrl+C skips the shutdown below
-    if settings.snapshot_on_startup and snapshot_due(settings.instruments_dir):
+    if _production():
+        threading.Thread(target=_startup_instruments, name="instrument-index", daemon=True).start()
+    elif settings.snapshot_on_startup and snapshot_due(settings.instruments_dir):
         threading.Thread(target=_startup_snapshot, daemon=True).start()
     live = None
     if settings.live_feed_enabled:
@@ -146,6 +169,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if predictions_wanted():
             prediction_schedule = PredictionSchedule()
             prediction_schedule.start()
+        elif production:
+            log.info("similar-days snapshots disabled (SIMILAR_ENABLED=false)")
         from app.learn_signals import LearnSignalSchedule, review_wanted
 
         if review_wanted():

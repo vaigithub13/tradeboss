@@ -6,6 +6,8 @@ A frame's depth quotes reach the session before the bars the frame closes, as th
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,15 @@ _INDEX_FOR_SYMBOL = {"NIFTY50": NIFTY_INDEX_KEY, "SENSEX": SENSEX_INDEX_KEY}
 
 class _Stop(Exception):
     pass
+
+
+_replay_lock = threading.Lock()
+_replay_depth = 0
+
+
+def catching_up() -> bool:
+    """True while a catch-up pass is replaying recorded frames (worker or the loop's continuation)."""
+    return _replay_depth > 0
 
 
 def bar_minute(ev: BarEvent) -> dict[str, Any]:
@@ -52,6 +63,16 @@ class CatchUp:
 
     def resume(self, session: PaperSession) -> int:
         """Replay the frames recorded since the last pass. Returns how many."""
+        global _replay_depth
+        with _replay_lock:
+            _replay_depth += 1
+        try:
+            return self._resume(session)
+        finally:
+            with _replay_lock:
+                _replay_depth -= 1
+
+    def _resume(self, session: PaperSession) -> int:
         engine = self.engine
         index_key = _INDEX_FOR_SYMBOL.get(session.symbol, NIFTY_INDEX_KEY)
         fo_prefix = _FO_PREFIX.get(session.symbol, "NSE_FO|")
@@ -78,6 +99,12 @@ class CatchUp:
                     if key.startswith(fo_prefix):
                         session.on_option_tick(key, ltp, now_ms=engine.current_ts)
                 session.on_clock(engine.current_ts)
+            # A full-speed replay holds the GIL long enough to stall /api/health.
+            # sleep(0) lets other threads run; a short pause every few dozen frames keeps a
+            # busy machine from pushing the probe past 200 ms.
+            time.sleep(0)
+            if done % 40 == 0:
+                time.sleep(0.001)
         return done
 
 

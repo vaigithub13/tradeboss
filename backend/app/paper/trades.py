@@ -45,15 +45,27 @@ def _rule_of(saved: dict[str, Any]) -> ExitRule | None:
         return None
 
 
+_day_file_cache: dict[str, tuple[float | None, list[tuple[date, Path]]]] = {}
+
+
 def _day_files(directory: Path) -> list[tuple[date, Path]]:
     if not directory.is_dir():
         return []
+    try:
+        stamp = directory.stat().st_mtime
+    except OSError:
+        return []
+    key = str(directory)
+    hit = _day_file_cache.get(key)
+    if hit is not None and hit[0] == stamp:
+        return list(hit[1])
     out = []
     for path in sorted(directory.iterdir()):
         m = DAY_FILE.match(path.name)
         if m:
             out.append((date.fromisoformat(m.group(1)), path))
-    return out
+    _day_file_cache[key] = (stamp, out)
+    return list(out)
 
 
 def _from_signal(saved: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:

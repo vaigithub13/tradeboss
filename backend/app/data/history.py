@@ -129,6 +129,9 @@ def read_parquet(path: Path) -> pd.DataFrame:
 def write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
     """Publish a candle file only when it contains rows. An empty frame changes nothing."""
     write_parquet(df, path)
+    from app.data.store import CandleStore
+
+    CandleStore.invalidate_indexes()
 
 
 def day_start_ts(d: date) -> int:

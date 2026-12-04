@@ -29,7 +29,9 @@ GRACE = timedelta(seconds=45)
 
 
 def predictions_wanted() -> bool:
-    """The clock thread stays off under pytest."""
+    """The clock thread stays off unless SIMILAR_ENABLED is set, and always under pytest."""
+    if not settings.similar_enabled:
+        return False
     return "pytest" not in sys.modules and "PYTEST_CURRENTTEST" not in os.environ
 
 
@@ -46,6 +48,8 @@ def due_clocks(now: datetime) -> list[str]:
 
 def catch_up(store: CandleStore, root, now: datetime | None = None) -> int:
     """Append any snapshot whose bar has closed and is not in the log yet."""
+    if not settings.similar_enabled:
+        return 0
     moment = (now or datetime.now(IST)).astimezone(IST)
     wrote = 0
     for clock in due_clocks(moment):

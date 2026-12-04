@@ -243,9 +243,11 @@ def delta_check(bars: list[dict[str, Any]], close_at: int, side: str, tf_min: in
 # ---------------------------------------------------------------- reading recordings
 def future_key(instruments_dir: Path, day: date, underlying: str) -> tuple[str, str, int] | None:
     """Near-month future (key, trading symbol, lot size) for `underlying` on `day`, from the saved instrument list."""
-    folders = sorted(p for p in instruments_dir.glob("????-??-??") if p.name <= day.isoformat())
-    for folder in reversed(folders):
-        path = folder / "NSE.json.gz"
+    from app.upstox.instruments import list_snapshots, snapshot_path
+
+    days = [d for d in list_snapshots(instruments_dir) if d.isoformat() <= day.isoformat()]
+    for folder_day in reversed(days):
+        path = snapshot_path(instruments_dir, folder_day)
         if not path.is_file():
             continue
         rows = json.loads(gzip.decompress(path.read_bytes()))
@@ -322,9 +324,20 @@ class FootprintService:
         self.cache_dir = cache_dir
         self._live: dict[tuple[str, str], tuple[MinuteBook, int]] = {}
         self._lock = threading.Lock()
+        self._days: list[str] | None = None
+        self._days_stamp: float | None = None
 
     def days(self) -> list[str]:
-        return sorted(p.stem for p in self.recordings_dir.glob("????-??-??.bin"))
+        try:
+            stamp = self.recordings_dir.stat().st_mtime
+        except OSError:
+            stamp = None
+        if self._days is not None and stamp == self._days_stamp:
+            return list(self._days)
+        found = sorted(p.stem for p in self.recordings_dir.glob("????-??-??.bin")) if self.recordings_dir.is_dir() else []
+        self._days = found
+        self._days_stamp = stamp
+        return list(found)
 
     def _cache_path(self, day: date, key: str) -> Path:
         return self.cache_dir / f"{day.isoformat()}_{key.replace('|', '_')}.json.gz"

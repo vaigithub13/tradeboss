@@ -281,6 +281,26 @@ def test_current_index_uses_the_newest_snapshot(tmp_path: Path) -> None:
     assert snapshot_path(tmp_path, date(2026, 10, 3)).is_file()
 
 
+def test_current_index_does_not_list_the_folder_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.upstox.instruments as instruments
+
+    take_snapshot(tmp_path, now=datetime(2026, 10, 3, 9, 0, tzinfo=IST), fetch=make_master_bytes)
+    calls = 0
+    real = instruments._scan_snapshots
+
+    def counting(base: Path) -> tuple[list[date], list[date]]:
+        nonlocal calls
+        calls += 1
+        return real(base)
+
+    monkeypatch.setattr(instruments, "_scan_snapshots", counting)
+    assert current_index(tmp_path) is not None
+    assert current_index(tmp_path) is not None
+    assert latest_snapshot(tmp_path) is not None
+    assert list_snapshots(tmp_path) == [date(2026, 10, 3)]
+    assert calls == 0
+
+
 def test_download_retries_a_connection_cut_off_mid_body() -> None:
     """6 Oct 08:44: the server closed the connection after 1,654,229 of 1,873,614 bytes and the job gave up."""
     calls = {"n": 0}
@@ -318,7 +338,7 @@ def test_download_gives_up_after_its_attempts_and_does_not_retry_a_client_error(
 
 
 def test_snapshot_age_counts_trading_days_since_the_newest_decided_day(tmp_path: Path) -> None:
-    from app.upstox.instruments import snapshot_age, snapshot_marker, snapshot_path
+    from app.upstox.instruments import refresh_snapshot_index, snapshot_age, snapshot_marker, snapshot_path
 
     def trading(d: date) -> bool:
         return d.weekday() < 5 and d != date(2026, 10, 2)  # 2 Oct 2026: Gandhi Jayanti
@@ -326,11 +346,13 @@ def test_snapshot_age_counts_trading_days_since_the_newest_decided_day(tmp_path:
     assert snapshot_age(tmp_path, date(2026, 10, 6), trading) == (None, None)
     snapshot_path(tmp_path, date(2026, 10, 1)).parent.mkdir(parents=True)
     snapshot_path(tmp_path, date(2026, 10, 1)).write_bytes(b"x")
+    refresh_snapshot_index(tmp_path)
     # Thu 1 Oct -> Mon 5 Oct: the Friday holiday and the weekend do not count
     assert snapshot_age(tmp_path, date(2026, 10, 5), trading) == (date(2026, 10, 1), 1)
     assert snapshot_age(tmp_path, date(2026, 10, 6), trading) == (date(2026, 10, 1), 2)
     snapshot_marker(tmp_path, date(2026, 10, 5)).parent.mkdir(parents=True)
     snapshot_marker(tmp_path, date(2026, 10, 5)).write_text("2026-10-01\n")  # "unchanged" counts as taken
+    refresh_snapshot_index(tmp_path)
     assert snapshot_age(tmp_path, date(2026, 10, 6), trading) == (date(2026, 10, 5), 1)
 
 

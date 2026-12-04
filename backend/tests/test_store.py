@@ -13,6 +13,22 @@ from app.data.store import CandleStore, SymbolNotFound
 from tests.conftest import ist_ts, raw_5m_session
 
 
+def test_symbols_and_file_names_are_listed_once(store: CandleStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert store.symbols() == ["NIFTY50"]
+    calls = 0
+    real = CandleStore._scan_files
+
+    def counting(symbol_dir: Path) -> dict[int, Path]:
+        nonlocal calls
+        calls += 1
+        return real(symbol_dir)
+
+    monkeypatch.setattr(CandleStore, "_scan_files", staticmethod(counting))
+    assert store.symbols() == ["NIFTY50"]
+    store.load("NIFTY50")
+    assert calls == 0
+
+
 def test_symbols_and_base_minutes(store: CandleStore) -> None:
     assert store.symbols() == ["NIFTY50"]
     assert store.base_minutes("NIFTY50") == 5

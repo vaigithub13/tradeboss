@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     # Set SCANNER_ENABLED=true to bring it back.
     scanner_enabled: bool = False
 
+    # Similar-days snapshots and their catch-up. Off: the clock thread does not start and does not
+    # walk candles during the session. Set SIMILAR_ENABLED=true to record them again.
+    similar_enabled: bool = False
+
     # SENSEX (BSE index + BSE_FO futures/options). Keys stay in config — never hard-code in UI.
     # Upstox names the FO segment BSE_FO (often called BFO elsewhere).
     sensex_index_key: str = "BSE_INDEX|SENSEX"

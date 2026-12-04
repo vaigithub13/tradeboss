@@ -46,17 +46,50 @@ def _q(path: Path) -> str:
 
 
 class CandleStore:
+    _generation = 0
+
     def __init__(self, base_dir: Path) -> None:
         self.base_dir = base_dir
+        self._index_gen = CandleStore._generation
+        self._symbol_names: list[str] | None = None
+        self._file_index: dict[str, dict[int, Path]] = {}
+
+    @classmethod
+    def invalidate_indexes(cls) -> None:
+        """Drop cached folder listings. A parquet publish calls this; frame paths do not list again."""
+        cls._generation += 1
+
+    def _ensure_index(self) -> None:
+        if self._index_gen != CandleStore._generation:
+            self._symbol_names = None
+            self._file_index = {}
+            self._index_gen = CandleStore._generation
 
     # ------------------------------------------------------------------ discovery
     def symbols(self) -> list[str]:
+        self._ensure_index()
+        if self._symbol_names is None:
+            self._symbol_names = self._scan_symbols()
+        return list(self._symbol_names)
+
+    def _scan_symbols(self) -> list[str]:
         if not self.base_dir.is_dir():
             return []
-        return sorted(p.name for p in self.base_dir.iterdir() if p.is_dir() and self._files(p))
+        names = [p.name for p in self.base_dir.iterdir() if p.is_dir() and self._files(p)]
+        names.sort()
+        return names
+
+    def _files(self, symbol_dir: Path) -> dict[int, Path]:
+        self._ensure_index()
+        key = str(symbol_dir)
+        hit = self._file_index.get(key)
+        if hit is None:
+            hit = self._scan_files(symbol_dir)
+            self._file_index[key] = hit
+        return hit
 
     @staticmethod
-    def _files(symbol_dir: Path) -> dict[int, Path]:
+    def _scan_files(symbol_dir: Path) -> dict[int, Path]:
         found: dict[int, Path] = {}
         for p in symbol_dir.glob("*.parquet"):
             m = _FILE_RE.match(p.name)

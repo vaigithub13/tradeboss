@@ -364,6 +364,25 @@ def test_s9_every_two_sided_snapshot_is_in_one_bin_and_fill_costs_sit_beside_the
     assert rep["moneyness"]["ITM2"]["spread"]["n"] == 1
 
 
+def test_retarget_is_once_a_minute_and_skipped_when_asked(tmp_path: Path) -> None:
+    from app.live.spreads.session import SpreadSession
+
+    calls: list[date] = []
+    session = SpreadSession(tmp_path, lambda expiry: calls.append(expiry) or [])
+    first = encode_feed(
+        [FeedItem(NIFTY_INDEX_KEY, 22340.0, T(10, 0), 0, None, None, None, False)], T(10, 0, 1)
+    )
+    session.on_frame(first, market_open=True)
+    session.on_frame(first, market_open=True)
+    later = encode_feed(
+        [FeedItem(NIFTY_INDEX_KEY, 22350.0, T(10, 1), 0, None, None, None, False)], T(10, 1)
+    )
+    session.on_frame(later, market_open=True)
+    assert len(calls) == 2
+    session.on_frame(later, market_open=True, retarget=False)
+    assert len(calls) == 2
+
+
 def test_the_15_45_reconcile_writes_the_spread_report_without_waiting_for_shutdown(tmp_path: Path) -> None:
     """Live 6 Oct: the report was only written on backend shutdown, so a backend left running had none."""
     import asyncio

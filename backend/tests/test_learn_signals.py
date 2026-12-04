@@ -18,10 +18,11 @@ from app.learn_signals import (
 IST = ZoneInfo("Asia/Kolkata")
 
 
-def test_review_is_due_at_1600_on_a_weekday():
+def test_review_is_due_after_1530_on_a_weekday():
+    assert review_due(datetime(2026, 11, 27, 15, 30, tzinfo=IST))
     assert review_due(datetime(2026, 11, 27, 16, 0, tzinfo=IST))
-    assert not review_due(datetime(2026, 11, 27, 15, 59, tzinfo=IST))
-    assert not review_due(datetime(2026, 11, 28, 16, 30, tzinfo=IST))
+    assert not review_due(datetime(2026, 11, 27, 15, 29, tzinfo=IST))
+    assert not review_due(datetime(2026, 11, 28, 15, 45, tzinfo=IST))
     assert not review_wanted()
 
 

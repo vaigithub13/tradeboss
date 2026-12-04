@@ -13,6 +13,7 @@ from __future__ import annotations
 import gzip
 import json
 import re
+import threading
 import time as _time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -126,19 +127,13 @@ def bse_snapshot_path(base: Path, day: date) -> Path:
 
 
 def list_snapshots(base: Path) -> list[date]:
-    if not base.is_dir():
-        return []
-    days = [
-        date.fromisoformat(p.name)
-        for p in base.iterdir()
-        if p.is_dir() and _DATE_DIR.match(p.name) and (p / SNAPSHOT_FILE).is_file()
-    ]
-    return sorted(days)
+    """Days that have an NSE snapshot. Served from the in-memory index; never walks the folder."""
+    return list(_snapshot_days(base))
 
 
 def latest_snapshot(base: Path) -> tuple[date, Path] | None:
-    days = list_snapshots(base)
-    return (days[-1], snapshot_path(base, days[-1])) if days else None
+    """Newest NSE snapshot. Served from the in-memory index; never walks the folder."""
+    return _snapshot_latest(base)
 
 
 def ist_now() -> datetime:
@@ -148,6 +143,84 @@ def ist_now() -> datetime:
 SnapshotOutcome = Literal["saved", "unchanged", "exists"]
 #: written instead of NSE.json.gz when the file is identical to the previous snapshot
 UNCHANGED_MARKER = "UNCHANGED"
+
+#: filled only by refresh_snapshot_index. Frame and request paths read these and do not list the folder.
+_MISSING = object()
+_index_lock = threading.Lock()
+_days_cache: dict[str, list[date]] = {}
+_decisions_cache: dict[str, list[date]] = {}
+_latest_cache: dict[str, tuple[date, Path] | None] = {}
+_index_cache: dict[str, InstrumentIndex | None] = {}
+
+
+def _base_key(base: Path) -> str:
+    try:
+        return str(base.resolve())
+    except OSError:
+        return str(base)
+
+
+def _scan_snapshots(base: Path) -> tuple[list[date], list[date]]:
+    """One walk of the dated snapshot folders. Not for the frame path."""
+    files: list[date] = []
+    decisions: list[date] = []
+    if not base.is_dir():
+        return files, decisions
+    for p in base.iterdir():
+        if not p.is_dir() or not _DATE_DIR.match(p.name):
+            continue
+        day = date.fromisoformat(p.name)
+        if (p / SNAPSHOT_FILE).is_file():
+            files.append(day)
+            decisions.append(day)
+        elif (p / UNCHANGED_MARKER).is_file():
+            decisions.append(day)
+    files.sort()
+    decisions.sort()
+    return files, decisions
+
+
+def refresh_snapshot_index(base: Path) -> list[date]:
+    """Rebuild the in-memory snapshot index. Call at startup and after the 08:30 download, not per frame."""
+    files, decisions = _scan_snapshots(base)
+    key = _base_key(base)
+    latest = (files[-1], snapshot_path(base, files[-1])) if files else None
+    with _index_lock:
+        _days_cache[key] = files
+        _decisions_cache[key] = decisions
+        _latest_cache[key] = latest
+        _index_cache.pop(key, None)
+    return list(files)
+
+
+def _remember(base: Path) -> str:
+    key = _base_key(base)
+    with _index_lock:
+        if key not in _latest_cache:
+            missing = True
+        else:
+            missing = False
+    if missing:
+        refresh_snapshot_index(base)
+    return key
+
+
+def _snapshot_days(base: Path) -> list[date]:
+    key = _remember(base)
+    with _index_lock:
+        return _days_cache.get(key, [])
+
+
+def _snapshot_decisions(base: Path) -> list[date]:
+    key = _remember(base)
+    with _index_lock:
+        return _decisions_cache.get(key, [])
+
+
+def _snapshot_latest(base: Path) -> tuple[date, Path] | None:
+    key = _remember(base)
+    with _index_lock:
+        return _latest_cache.get(key)
 
 
 @dataclass(frozen=True)
@@ -201,6 +274,7 @@ def take_snapshot(
     path = snapshot_path(base, day)
     if not force and snapshot_done(base, day):
         existing = path if path.is_file() else _marker_target(base, day)
+        refresh_snapshot_index(base)
         return SnapshotResult(day, existing, "exists")
     raw = fetch()
     parse_master(raw)  # refuse to store garbage
@@ -213,6 +287,7 @@ def take_snapshot(
             note = f"{prev_day.isoformat()}\n"
             if not publish_file(marker, lambda tmp: tmp.write_text(note), accept=lambda tmp: tmp.stat().st_size > 0):
                 raise SnapshotError("refusing to publish an empty snapshot note")
+            refresh_snapshot_index(base)
             return SnapshotResult(day, prev_path, "unchanged", same_as=prev_day)
     if not raw:
         raise SnapshotError("refusing to publish an empty instrument file")
@@ -221,6 +296,7 @@ def take_snapshot(
     marker = snapshot_marker(base, day)
     if marker.exists():  # a forced re-download that turned out different from the earlier note
         marker.unlink()
+    refresh_snapshot_index(base)
     return SnapshotResult(day, path, "saved")
 
 
@@ -235,8 +311,7 @@ def _marker_target(base: Path, day: date) -> Path:
 def snapshot_age(base: Path, today: date, is_trading_day: Callable[[date], bool]) -> tuple[date | None, int | None]:
     """The newest day with a snapshot decision (a file, or an `UNCHANGED` note) and how many trading days after
     it, up to and including `today`. (None, None) when there is no snapshot at all."""
-    done = [date.fromisoformat(p.name) for p in base.glob("*") if _DATE_DIR.match(p.name)
-            and snapshot_done(base, date.fromisoformat(p.name)) and date.fromisoformat(p.name) <= today]
+    done = [d for d in _snapshot_decisions(base) if d <= today]
     if not done:
         return None, None
     latest = max(done)
@@ -447,35 +522,27 @@ class InstrumentIndex:
         return min(futs, key=lambda i: i.expiry or date.max) if futs else None
 
 
-_cache: dict[tuple[Any, ...], InstrumentIndex] = {}
-
-
-def _day_mtime_key(base: Path, day: date) -> tuple[Any, ...]:
-    nse = snapshot_path(base, day)
-    bse = bse_snapshot_path(base, day)
-    return (
-        day,
-        nse.stat().st_mtime if nse.is_file() else 0.0,
-        bse.stat().st_mtime if bse.is_file() else 0.0,
-        (snapshot_dir(base, day) / f"BSE.{UNCHANGED_MARKER}").stat().st_mtime
-        if (snapshot_dir(base, day) / f"BSE.{UNCHANGED_MARKER}").is_file()
-        else 0.0,
-    )
-
-
 def current_index(base: Path) -> InstrumentIndex | None:
-    """Index of the newest snapshot (cached by file mtime); None if there is no snapshot yet."""
-    latest = latest_snapshot(base)
+    """Index of the newest snapshot, from memory. The folder is listed only by refresh_snapshot_index."""
+    key = _remember(base)
+    with _index_lock:
+        latest = _latest_cache.get(key)
+        hit = _index_cache.get(key, _MISSING)
+        if hit is not _MISSING:
+            return hit
     if latest is None:
+        with _index_lock:
+            if _latest_cache.get(key) is None:
+                _index_cache[key] = None
         return None
     day, _path = latest
-    cache_key = _day_mtime_key(base, day)
-    hit = _cache.get(cache_key)
-    if hit is None:
-        _cache.clear()
-        hit = InstrumentIndex(load_instruments_day(base, day), day)
-        _cache[cache_key] = hit
-    return hit
+    idx = InstrumentIndex(load_instruments_day(base, day), day)
+    with _index_lock:
+        if _latest_cache.get(key) == latest:
+            _index_cache[key] = idx
+        else:
+            idx = _index_cache.get(key) or idx
+    return idx
 
 
 def index_on(base: Path, day: date) -> InstrumentIndex | None:
@@ -500,6 +567,7 @@ def take_bse_snapshot(
     marker = snapshot_dir(base, day) / f"BSE.{UNCHANGED_MARKER}"
     if not force and (path.is_file() or marker.is_file()):
         existing = path if path.is_file() else _bse_marker_target(base, day)
+        refresh_snapshot_index(base)
         return SnapshotResult(day, existing, "exists")
     raw = fetch()
     parse_master(raw, require_key=SENSEX_INDEX_KEY)
@@ -512,6 +580,7 @@ def take_bse_snapshot(
             snapshot_dir(base, day).mkdir(parents=True, exist_ok=True)
             if not publish_file(marker, lambda tmp: tmp.write_text(note), accept=lambda tmp: tmp.stat().st_size > 0):
                 raise SnapshotError("refusing to publish an empty BSE snapshot note")
+            refresh_snapshot_index(base)
             return SnapshotResult(day, prev_path, "unchanged", same_as=prev_day)
     if not raw:
         raise SnapshotError("refusing to publish an empty BSE instrument file")
@@ -520,6 +589,7 @@ def take_bse_snapshot(
         raise SnapshotError("refusing to publish an empty BSE instrument file")
     if marker.exists():
         marker.unlink()
+    refresh_snapshot_index(base)
     return SnapshotResult(day, path, "saved")
 
 
