@@ -1,4 +1,5 @@
 """Stop today's session backend cleanly (one SIGINT), using the ownership file when present.
+If it is still running after 60 s it is hung: SIGTERM, then SIGKILL after 30 s more.
 
     cd backend && .venv/bin/python -m scripts.session_stop
 
@@ -22,6 +23,7 @@ from scripts.session_start_guard import SERVE_PATTERN
 
 IST = ZoneInfo("Asia/Kolkata")
 WAIT_S = 60
+TERM_WAIT_S = 30
 
 
 def log(msg: str) -> None:
@@ -67,17 +69,34 @@ def stop(*, wait_s: int = WAIT_S, state_dir: Path | None = None) -> int:
         return 0
     log(f"sending one SIGINT to the backend ({' '.join(pids)})")
     subprocess.call(["kill", "-INT", *pids], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(wait_s):
-        if own is not None and not pid_alive(own.pid) and not _pgrep():
-            log("backend shut down cleanly")
-            clear(own_path)
-            return 0
-        if own is None and not _pgrep():
-            log("backend shut down cleanly")
-            return 0
-        time.sleep(1)
-    log(f"backend still running after {wait_s} s: leaving it (check data/logs/backend-$(date).log)")
+    if _wait_gone(own, wait_s):
+        log("backend shut down cleanly")
+        clear(own_path)
+        return 0
+    # A backend that ignores Ctrl+C for a full minute is hung (seen 3-4 Dec 2026 after the Mac ran out of
+    # memory / slept): it would otherwise run into the next day. Escalate so the Mac is free after market hours.
+    log(f"backend still running after {wait_s} s: sending SIGTERM")
+    subprocess.call(["kill", "-TERM", *pids], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if _wait_gone(own, TERM_WAIT_S):
+        log("backend stopped after SIGTERM")
+        clear(own_path)
+        return 0
+    log("backend still running after SIGTERM: forcing it to stop (SIGKILL); "
+        "today's end-of-day files may be missing (check data/logs/backend-$(date).log)")
+    subprocess.call(["kill", "-KILL", *pids], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(2)
+    clear(own_path)
     return 0
+
+
+def _wait_gone(own, seconds: int) -> bool:
+    for _ in range(seconds):
+        if own is not None and not pid_alive(own.pid) and not _pgrep():
+            return True
+        if own is None and not _pgrep():
+            return True
+        time.sleep(1)
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
